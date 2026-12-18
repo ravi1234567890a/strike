@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Build voxstrike-lan/voxstrike-lan.html = base/voxstrike-lan.html + Defuse mode.
+
+The game is one Vite-minified module script.  Defuse is added by appending the
+modules in src/ just before the end of that script; they patch the game's
+classes by prototype, so the minified code itself is not edited.  Always builds
+from the pristine base, so running it twice gives the same file.
+
+    python3 -I tools/build_defuse.py
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = ROOT / "base" / "voxstrike-lan.html"
+OUT = ROOT / "voxstrike-lan" / "voxstrike-lan.html"
+RULES = ROOT / "src" / "rules" / "defuse-rules.mjs"
+MODULES = ["host.js", "bots.js", "client-fx.js", "grenades-host.js", "grenades-client.js", "client.js", "menu.js"]
+MARK = "/*VXDEFUSE-BEGIN*/"
+END = "/*VXDEFUSE-END*/"
+
+
+def rules_block() -> str:
+    src = RULES.read_text()
+    src = re.sub(r"^export\s+", "", src, flags=re.M)
+    names = ["CS", "KILL_REWARD", "GRENADES", "MIRAGE_SITES", "siteAt", "DefuseMatch"]
+    for n in names:
+        if not re.search(rf"^(?:const|function|class)\s+{n}\b", src, flags=re.M):
+            sys.exit(f"rules engine no longer defines {n}")
+    return "const VXD = (() => {\n" + src + f"\nreturn {{ {', '.join(names)} }};\n}})();\n"
+
+
+def main() -> None:
+    html = BASE.read_text()
+    if MARK in html:
+        sys.exit("base already contains Defuse; it must be the pristine LAN build")
+    # Anchor: the module ends with the FI namespace object followed by </script>.
+    tail = re.search(r"const FI=Object\.freeze\([^\n]*?\);\s*</script>", html)
+    if not tail:
+        sys.exit("cannot find the end of the game module")
+    cut = tail.end() - len("</script>")
+    parts = [MARK, rules_block()]
+    for m in MODULES:
+        p = ROOT / "src" / m
+        if p.exists():
+            parts.append(f"/* ---- {m} ---- */\n" + p.read_text())
+    parts.append(END)
+    body = "\n".join(parts)
+    if "</script" in body.lower():
+        sys.exit("injected code contains a closing script tag")
+    # Run in a try/catch so a bug in Defuse can never stop the base game booting.
+    wrapped = ("\ntry{\n" + body + "\n}catch(e){console.error('[defuse] failed to start:',e);window.__defuseError=String(e&&e.stack||e)}\n")
+    out = html[:cut] + wrapped + html[cut:]
+    OUT.write_text(out)
+    print(f"wrote {OUT.relative_to(ROOT)}  (+{len(wrapped)//1024} KB)")
+
+
+if __name__ == "__main__":
+    main()

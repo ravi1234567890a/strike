@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8">
+<style>html,body{margin:0;background:#2a2d33}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+<body><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+const q = new URLSearchParams(location.search);
+const files = (q.get('m')||'c4.glb').split(',');
+const W = innerWidth, H = innerHeight;
+const r = new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true}); r.setSize(W,H); document.body.append(r.domElement);
+const s = new THREE.Scene(); s.background = new THREE.Color(0x3a3f47);
+s.add(new THREE.HemisphereLight(0xffffff,0x334455,1.6)); const d=new THREE.DirectionalLight(0xffffff,2.2); d.position.set(2,4,3); s.add(d);
+const cam = new THREE.PerspectiveCamera(30,W/H,0.01,100);
+const info = {};
+const mixers=[];
+const gl = new GLTFLoader();
+let x=0;
+for (const f of files) {
+  const g = await gl.loadAsync('./glb/'+f);
+  const root = g.scene; const box = new THREE.Box3().setFromObject(root); const sz = box.getSize(new THREE.Vector3());
+  const k = 1/Math.max(sz.x,sz.y,sz.z); root.scale.multiplyScalar(k);
+  const b2 = new THREE.Box3().setFromObject(root); const c = b2.getCenter(new THREE.Vector3());
+  root.position.sub(c); root.position.x += x; x += 1.3; s.add(root);
+  info[f] = { size: sz.toArray().map(v=>+v.toFixed(3)), clips: g.animations.map(a=>a.name+':'+a.duration.toFixed(2)), meshes: 0 };
+  root.traverse(o=>{ if(o.isMesh||o.isSkinnedMesh) info[f].meshes++ });
+  if (q.get('clip') && g.animations.length) {
+    const m = new THREE.AnimationMixer(root); const clip = g.animations.find(a=>a.name===q.get('clip'));
+    if (clip) { const a=m.clipAction(clip); a.play(); m.setTime(clip.duration*parseFloat(q.get('t')||'0.5')); }
+  }
+}
+const cx=(x-1.3)/2; const az=parseFloat(q.get('az')||'0.5'), el=parseFloat(q.get('el')||'0.5');
+cam.position.set(cx+Math.sin(az)*Math.cos(el)*(files.length*1.1+1.5), Math.sin(el)*(files.length*1.1+1.5), Math.cos(az)*Math.cos(el)*(files.length*1.1+1.5)); cam.lookAt(cx,0,0);
+r.render(s,cam); window.__info = info; window.__done = true;
+</script>

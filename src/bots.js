@@ -1,0 +1,89 @@
+/* VoxStrike Defuse: bot objectives.  Wraps the existing bot brain (II) so bots
+ * plant, escort, retake and defuse instead of wandering.  Fighting is left to
+ * the original brain: when a bot has a target it stops and shoots like before.
+ */
+const VXB = (() => {
+  const { siteAt, MIRAGE_SITES } = VXD;
+  const B = II.prototype;
+  const origUpdate = B.update, origPick = B.pickGoal;
+
+  const centre = (box) => [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+  const d2 = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+
+  // Nodes of the nav graph that sit inside a bombsite, cached per room.
+  function siteNodes(m, name) {
+    m._siteNodes = m._siteNodes || {};
+    if (!m._siteNodes[name]) {
+      const nodes = m.nav.nodes.filter((n) => siteAt(n.p, m.dm.sites) === name);
+      m._siteNodes[name] = nodes.length ? nodes : [m.nav.nearest(centre(m.dm.sites[name]), false)];
+    }
+    return m._siteNodes[name];
+  }
+  function nodeNear(m, anchor, radius) {
+    const near = m.nav.nodes.filter((n) => d2(n.p, anchor) <= radius && Math.abs(n.p[1] - anchor[1]) < 3);
+    return (near.length ? near : [m.nav.nearest(anchor, false)])[Math.random() * (near.length || 1) | 0];
+  }
+
+  // Where should this bot be heading right now?
+  function goalFor(brain) {
+    const m = brain.m, dm = m.dm, b = brain.bot;
+    const site = brain.dmSite || Object.keys(dm.sites)[0];
+    if (dm.bomb.state === "dropped" && b.team === "T") return { p: dm.bomb.pos, hold: false };
+    if (dm.phase === "planted") {
+      if (b.team === "CT") return { p: dm.bomb.pos, hold: false };
+      return { p: nodeNear(m, dm.bomb.pos, 14).p, hold: true };
+    }
+    const carrying = dm.bomb.state === "carried" && dm.bomb.carrier === b.id;
+    if (b.team === "T") {
+      const ns = siteNodes(m, site);
+      return { p: ns[Math.random() * ns.length | 0].p, hold: carrying };
+    }
+    return { p: nodeNear(m, centre(dm.sites[site]), 12).p, hold: true };
+  }
+
+  B.pickGoal = function () {
+    const m = this.m;
+    if (!m.dm) return origPick.call(this);
+    const nav = m.nav, here = nav.nearest(this.bot.pos);
+    const g = goalFor(this);
+    const to = nav.nearest(g.p);
+    this.path = here.i === to.i ? [to.p] : (nav.path(here.i, to.i) || [to.p]);
+    this.pathIdx = 0;
+  };
+
+  B.update = function (dt, t) {
+    const m = this.m, dm = m.dm;
+    if (!dm) return origUpdate.call(this, dt, t);
+    const b = this.bot, ms = b.ms;
+    const standStill = (fn) => {
+      const x = ms.pos[0], z = ms.pos[2];
+      fn();
+      ms.pos[0] = x; ms.pos[2] = z; ms.vel[0] = 0; ms.vel[2] = 0;
+      this.stuck = 0; this.stuckNow = false;    // standing still on purpose is not being stuck (no jumping)
+    };
+
+    if (dm.phase === "freeze" || dm.phase === "matchover") {
+      this.wantUse = false;
+      this.nextFire = Math.max(this.nextFire, t + 0.3);
+      this.reactUntil = Math.max(this.reactUntil, t + 0.3);
+      return standStill(() => origUpdate.call(this, dt, t));
+    }
+
+    // Re-plan whenever the situation changes (plant, drop, pickup, new round).
+    const key = [dm.round, dm.phase, dm.bomb.state, dm.bomb.carrier === b.id].join("|");
+    if (key !== this.dmKey) { this.dmKey = key; this.pickGoal(); }
+
+    const carrying = dm.bomb.state === "carried" && dm.bomb.carrier === b.id;
+    let use = false;
+    if (!this.target && ms.onGround) {
+      if (dm.phase === "live" && carrying && siteAt(b.pos, dm.sites)) use = true;
+      else if (dm.phase === "planted" && b.team === "CT" && dm.bomb.pos && Math.hypot(...[0, 1, 2].map((i) => b.pos[i] - dm.bomb.pos[i])) <= 1.3) use = true;
+    }
+    // A defuser that is already mid-defuse stays on it unless shot at.
+    this.wantUse = use;
+    if (use) return standStill(() => origUpdate.call(this, dt, t));
+    return origUpdate.call(this, dt, t);
+  };
+
+  return { goalFor };
+})();
