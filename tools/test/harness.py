@@ -75,7 +75,7 @@ class Game:
         self.pw = sync_playwright().start()
         self.browser = self.pw.chromium.launch(
             headless=self._headless,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-features=WebRtcHideLocalIpsWithMdns", "--allow-loopback-in-peer-connection",
                   "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required",
                   "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
                   "--disable-backgrounding-occluded-windows"])

@@ -60,6 +60,14 @@ const VXM = (() => {
     note.className = "vx-offline-note"; note.textContent = "Offline · no internet needed · friends can join later from the pause menu (Invite)";
     play.parentElement.insertBefore(note, play);
     play.classList.add("vx-secondary");
+    // Multiplayer: HOST GAME starts a server your Wi-Fi can see; FIND GAMES lists them (no codes).
+    const lanRow = $("lan-host") && $("lan-host").closest(".match-row");
+    if (lanRow) {
+      lanRow.firstElementChild.textContent = "Multiplayer";
+      $("lan-host").textContent = "HOST GAME";
+      $("lan-join").textContent = "FIND GAMES";
+      $("lan-join").onclick = () => { ye.uiClick(); window.VXL && VXL.show(); };
+    }
     const roomRow = $("room-status") && $("room-status").parentElement;
     if (roomRow && roomRow.firstElementChild) roomRow.firstElementChild.textContent = "Online";
     refresh();
