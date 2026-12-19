@@ -4760,7 +4760,7 @@ const VXGFX = (() => {
     high:   { resolutionScale: 1,   aa: "msaa", aniso: 8,  sharpen: 0.2,  bloom: true,  grade: true,  lmFilter: "bicubic",  ssao: "medium", shadows: "medium", fxq: "high" },
     ultra:  { resolutionScale: 1,   aa: "both", aniso: 16, sharpen: 0.25, bloom: true,  grade: true,  lmFilter: "bicubic",  ssao: "high",   shadows: "high",   fxq: "high" },
   };
-  const DEF = { preset: "high", aa: "msaa", aniso: 8, sharpen: 0.2, bloom: true, grade: true, fxq: "high", lmFilter: "bicubic", ssao: "medium", perfHud: false };
+  const DEF = { preset: "high", aa: "msaa", aniso: 8, sharpen: 0.2, bloom: true, grade: true, fxq: "high", lmFilter: "bicubic", ssao: "medium", perfHud: false, adaptive: true };
   // the settings store drops keys it does not know, so teach it ours and re-read them
   Object.assign(ru.video, DEF);
   let firstRun = false;
@@ -4785,6 +4785,7 @@ const VXGFX = (() => {
     ["lmFilter", "Lightmap filtering", "select", { options: [["bilinear", "Bilinear"], ["bicubic", "Bicubic"]], desc: "Bicubic gives the map's baked shadows smooth edges instead of blocks." }],
     ["ssao", "Ambient occlusion", "select", { options: [["off", "Off"], ["medium", "Medium"], ["high", "High"]], desc: "Contact shadows in corners, under props and around players." }],
     ["fxq", "Effects quality", "select", { options: [["low", "Low"], ["high", "High"]], desc: "Smoke, fire and explosion particle counts." }],
+    ["adaptive", "Adaptive resolution", "toggle", { desc: "Lowers the render resolution on its own when the frame rate stays under about 45 FPS, and raises it again when there is room." }],
     ["perfHud", "Performance overlay", "toggle", { desc: "Frame rate, 1% low, frame time, draw calls and triangles." }],
   ];
   const at = ZS.video.findIndex((r) => r[0] === "motionBlur");
@@ -4812,7 +4813,8 @@ const VXGFX = (() => {
   }
   if (firstRun) {
     // a fresh install, or the first start of this version: start from a coherent preset
-    const name = DEF.preset;
+    // Chromebooks and 4-core-or-fewer machines start one step lower; adaptive resolution covers the rest
+    const name = (typeof ip !== "undefined" && ip) ? "medium" : DEF.preset;
     for (const [k, v] of Object.entries(PRESETS[name])) ue.data.video[k] = v;
     ue.data.video.preset = name;
     try { ue.save && ue.save(); } catch {}
@@ -5284,13 +5286,42 @@ const VXGFX = (() => {
     const v = V();
     hud.textContent = `${Math.round(1000 / avg)} FPS   1% low ${Math.round(1000 / low)}   ${avg.toFixed(1)} ms\n` +
       `draw calls ${calls}   triangles ${(tris / 1000).toFixed(0)}k\n` +
-      `${size.x}x${size.y}   ${String(v.preset).toUpperCase()}   AO ${v.ssao}   shadows ${v.shadows}   ${v.aa.toUpperCase()}`;
+      `${size.x}x${size.y}${AD.s < 0.999 ? " (adaptive " + Math.round(AD.s * 100) + "%)" : ""}   ${String(v.preset).toUpperCase()}   AO ${v.ssao}   shadows ${v.shadows}   ${v.aa.toUpperCase()}`;
     hud.style.display = "block";
+  }
+  // ------------------------------------------------------------ adaptive resolution
+  const AD = { s: 1, last: 0, lastDown: 0, wait: 30000, probing: false, probeAt: 0, floor: 0.55 };
+  const resize0 = EI.prototype.resize;
+  EI.prototype.resize = function () {
+    const vd = ue.data && ue.data.video;
+    if (!vd || AD.s >= 0.999) return resize0.apply(this, arguments);
+    const keep = vd.resolutionScale;
+    vd.resolutionScale = Math.max(0.3, keep * AD.s);
+    try { return resize0.apply(this, arguments); } finally { vd.resolutionScale = keep; }
+  };
+  function adaptTick(game) {
+    const now = performance.now();
+    if (!V().adaptive) { if (AD.s !== 1) { AD.s = 1; try { game.resize(); } catch {} } return; }
+    if (game.state !== "playing" || document.hidden || ft.length < 30 || now - AD.last < 1500) return;
+    AD.last = now;
+    const s = ft.slice(-90).sort((a, b) => a - b), med = s[s.length >> 1];
+    if (med > 22 && AD.s > AD.floor + 0.001) {
+      AD.s = Math.max(AD.floor, +(AD.s - 0.1).toFixed(2));
+      if (AD.probing) AD.wait = Math.min(240000, AD.wait * 2);   // the probe up failed: back off longer
+      AD.probing = false; AD.lastDown = now; ft.length = 0;
+      try { game.resize(); } catch {}
+    } else if (AD.probing && now - AD.probeAt > 4000) {
+      AD.probing = false; AD.wait = Math.max(30000, AD.wait / 2);   // the probe held: keep it
+    } else if (AD.s < 1 && med < 22 && now - AD.lastDown > AD.wait && !AD.probing) {
+      AD.s = Math.min(1, +(AD.s + 0.05).toFixed(2));
+      AD.probing = true; AD.probeAt = now; AD.lastDown = now; ft.length = 0;
+      try { game.resize(); } catch {}
+    }
   }
   const frame = EI.prototype.frame;
   EI.prototype.frame = function (dt) {
     const r = frame.call(this, dt);
-    try { if (this.renderer) { this.renderer.info.autoReset = false; perfTick(this); } } catch {}
+    try { if (this.renderer) { this.renderer.info.autoReset = false; perfTick(this); adaptTick(this); } } catch {}
     try { vmLighting(this, this._dt || dt); } catch {}
     return r;
   };
@@ -5322,7 +5353,7 @@ const VXGFX = (() => {
   applyAniso(null, false);
 
   const api = {
-    DEF, PRESETS, presets: PRESETS, applyPreset, quality: () => V().fxq || "high", get failed() { return failed; },
+    DEF, PRESETS, presets: PRESETS, applyPreset, quality: () => V().fxq || "high", get failed() { return failed; }, get adapt() { return AD.s; },
     set: (k, v) => ue.set("video", k, v), uniforms: WU, shadowCam,
   };
   window.__vxgfx = api; window.__vxgfxSet = api.set; window.VXGFX = api;
