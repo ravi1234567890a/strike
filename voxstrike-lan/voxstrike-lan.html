@@ -4177,7 +4177,7 @@ class mI{constructor(e){this.game=e,this.host=null,this.guest=null,this.inGame=!
 
 try{
 /*VXDEFUSE-BEGIN*/
-const VX_BUILD = Object.freeze({ commit: "839eb8d+changes", built: "2026-12-19" });
+const VX_BUILD = Object.freeze({ commit: "67092b0+changes", built: "2026-12-19" });
 
 const VXD = (() => {
 // VoxStrike Defuse mode: rules engine (step 1).
@@ -5823,6 +5823,37 @@ const VXH = (() => {
   return { BIT_USE, BIT_C4, MOVE_MASK, ACT_MASK, killClass };
 })();
 
+/* ---- nav-fix.js ---- */
+/* VoxStrike: nav fixes baked from the nav validator (tools/navcheck/run.mjs, docs/nav-report.md).
+ * The validator walks a test bot over every nav edge with the game's own movement code; these edges
+ * could not be crossed (walls, ledges too high, wrong floor) and these nodes float or sit in geometry.
+ * Bots used to path straight into them and stall. apply() removes them once per nav graph, after
+ * checking each node still sits where the report saw it (so a different map is left alone). */
+const VXNAVFIX = (() => {
+  const EDGES = [[0,107,-43.5,3.71,29.53,-27.94,3.75,21.91],[6,424,-40.01,8.38,-50.16,-35.88,10.62,-45.4],[13,67,5.08,4.87,-9.53,8.89,7.37,-15.88],[67,13,8.89,7.37,-15.88,5.08,4.87,-9.53],[79,491,-26.35,10.41,-45.72,-29.21,8.26,-44.13],[83,107,-25.08,4.15,21.91,-27.94,3.75,21.91],[85,270,-1.59,7.37,-23.5,-3.81,7.37,-21.59],[85,665,-1.59,7.37,-23.5,-3.81,7.37,-25.08],[85,1109,-1.59,7.37,-23.5,-2.54,7.37,-21.27],[85,1110,-1.59,7.37,-23.5,-1.27,7.37,-21.27],[107,0,-27.94,3.75,21.91,-43.5,3.71,29.53],[107,83,-27.94,3.75,21.91,-25.08,4.15,21.91],[129,341,34.92,7.37,-10.16,33.34,7.37,-9.84],[226,751,12.06,9.05,9.53,11.11,7.68,8.57],[262,522,21.27,10.41,12.7,21.27,9.45,11.11],[270,85,-3.81,7.37,-21.59,-1.59,7.37,-23.5],[270,938,-3.81,7.37,-21.59,-5.08,7.37,-21.91],[270,1109,-3.81,7.37,-21.59,-2.54,7.37,-21.27],[275,658,31.11,5.68,-29.21,29.53,7.42,-29.53],[290,786,40.64,8.38,2.54,40.01,6.04,4.13],[292,796,26.67,8.81,27.94,25.72,7.37,27.62],[292,799,26.67,8.81,27.94,26.67,8.09,26.99],[300,424,-36.51,10.62,-45.09,-35.88,10.62,-45.4],[300,950,-36.51,10.62,-45.09,-34.92,10.62,-44.45],[317,427,-30.8,8.12,-43.18,-32.07,10.62,-43.5],[336,634,-8.57,7.37,-1.91,-9.21,7.37,-1.59],[341,129,33.34,7.37,-9.84,34.92,7.37,-10.16],[343,939,-4.13,7.37,-23.5,-5.08,7.37,-24.13],[424,6,-35.88,10.62,-45.4,-40.01,8.38,-50.16],[424,300,-35.88,10.62,-45.4,-36.51,10.62,-45.09],[427,317,-32.07,10.62,-43.5,-30.8,8.12,-43.18],[488,951,-30.8,8.37,-44.13,-32.7,10.62,-44.45],[491,79,-29.21,8.26,-44.13,-26.35,10.41,-45.72],[522,262,21.27,9.45,11.11,21.27,10.41,12.7],[634,336,-9.21,7.37,-1.59,-8.57,7.37,-1.91],[658,275,29.53,7.42,-29.53,31.11,5.68,-29.21],[665,85,-3.81,7.37,-25.08,-1.59,7.37,-23.5],[665,939,-3.81,7.37,-25.08,-5.08,7.37,-24.13],[666,1110,-0.32,7.37,-21.27,-1.27,7.37,-21.27],[751,226,11.11,7.68,8.57,12.06,9.05,9.53],[775,776,23.81,7.37,18.73,24.45,8.79,18.73],[775,777,23.81,7.37,18.73,25.08,8.79,18.1],[775,794,23.81,7.37,18.73,24.45,8.79,19.37],[776,775,24.45,8.79,18.73,23.81,7.37,18.73],[777,775,25.08,8.79,18.1,23.81,7.37,18.73],[777,781,25.08,8.79,18.1,25.72,7.37,17.46],[781,777,25.72,7.37,17.46,25.08,8.79,18.1],[786,290,40.01,6.04,4.13,40.64,8.38,2.54],[794,775,24.45,8.79,19.37,23.81,7.37,18.73],[796,292,25.72,7.37,27.62,26.67,8.81,27.94],[796,799,25.72,7.37,27.62,26.67,8.09,26.99],[799,292,26.67,8.09,26.99,26.67,8.81,27.94],[799,796,26.67,8.09,26.99,25.72,7.37,27.62],[938,270,-5.08,7.37,-21.91,-3.81,7.37,-21.59],[938,939,-5.08,7.37,-21.91,-5.08,7.37,-24.13],[939,343,-5.08,7.37,-24.13,-4.13,7.37,-23.5],[939,665,-5.08,7.37,-24.13,-3.81,7.37,-25.08],[939,938,-5.08,7.37,-24.13,-5.08,7.37,-21.91],[950,300,-34.92,10.62,-44.45,-36.51,10.62,-45.09],[951,488,-32.7,10.62,-44.45,-30.8,8.37,-44.13],[1058,1059,-35.24,8.46,-10.79,-35.24,8.46,-12.38],[1059,1058,-35.24,8.46,-12.38,-35.24,8.46,-10.79],[1099,1100,-11.75,5.03,23.5,-11.75,5.03,22.23],[1100,1099,-11.75,5.03,22.23,-11.75,5.03,23.5],[1109,85,-2.54,7.37,-21.27,-1.59,7.37,-23.5],[1109,270,-2.54,7.37,-21.27,-3.81,7.37,-21.59],[1109,1110,-2.54,7.37,-21.27,-1.27,7.37,-21.27],[1110,85,-1.27,7.37,-21.27,-1.59,7.37,-23.5],[1110,666,-1.27,7.37,-21.27,-0.32,7.37,-21.27],[1110,1109,-1.27,7.37,-21.27,-2.54,7.37,-21.27],[6,300,-40.01,8.38,-50.16,-36.51,10.62,-45.09],[11,226,7.3,7.37,9.84,12.06,9.05,9.53],[14,68,20.95,5.75,-9.53,20.32,7.37,-15.88],[14,922,20.95,5.75,-9.53,17.78,7.37,-4.13],[14,1116,20.95,5.75,-9.53,17.14,7.67,-13.65],[14,1117,20.95,5.75,-9.53,18.41,7.67,-13.65],[14,1118,20.95,5.75,-9.53,19.68,7.67,-13.65],[24,322,-15.88,4.95,9.53,-18.1,6.86,2.22],[51,300,-39.37,8.38,-43.81,-36.51,10.62,-45.09],[74,265,-14.61,5.71,1.27,-11.43,7.37,1.27],[74,335,-14.61,5.71,1.27,-11.75,7.37,2.54],[93,53,0.32,4.93,-7.94,-5.08,7.37,-11.11],[95,917,54.93,5.39,-7.94,58.74,7.37,-4.45],[130,730,32.07,4.98,-42.55,35.88,7.42,-43.5],[145,79,-29.53,8.43,-46.04,-26.35,10.41,-45.72],[145,417,-29.53,8.43,-46.04,-26.99,10.41,-47.94],[159,775,24.45,7.32,16.51,23.81,7.37,18.73],[159,777,24.45,7.32,16.51,25.08,8.79,18.1],[177,950,-32.38,8.38,-46.67,-34.92,10.62,-44.45],[177,951,-32.38,8.38,-46.67,-32.7,10.62,-44.45],[204,793,25.4,10.62,21.27,25.08,9.35,19.37],[239,1008,-5.08,9.6,-44.13,-4.76,9.6,-42.23],[322,324,-18.1,6.86,2.22,-16.83,5.48,2.22],[365,775,23.81,8.08,20.64,23.81,7.37,18.73],[522,326,21.27,9.45,11.11,21.91,10.01,10.48],[646,937,7.94,5.94,-2.54,5.08,7.37,-3.81],[647,648,31.43,7.92,-10.48,32.07,7.37,-10.48],[664,343,-3.49,7.37,-23.81,-4.13,7.37,-23.5],[707,937,7.94,5.13,-4.45,5.08,7.37,-3.81],[747,226,11.11,7.47,7.94,12.06,9.05,9.53],[771,772,23.5,7.37,10.48,23.18,8.59,9.84],[797,796,26.35,7.37,26.35,25.72,7.37,27.62],[831,830,-23.81,7.87,-20,-23.81,7.87,-19.37],[896,731,37.15,8.33,-42.86,35.88,6.83,-42.86],[896,899,37.15,8.33,-42.86,35.88,6.25,-42.23],[1059,439,-35.24,8.46,-12.38,-35.24,7.98,-13.65],[1099,3,-11.75,5.03,23.5,-15.88,4.95,21.27],[1100,3,-11.75,5.03,22.23,-15.88,4.95,21.27]];
+  const BAD = [[399,46.67,9.8,26.99],[405,47.31,9.91,26.99],[647,31.43,7.92,-10.48],[648,32.07,7.37,-10.48]];
+  const near = (p, x, y, z) => Math.abs(p[0] - x) < 0.05 && Math.abs(p[1] - y) < 0.05 && Math.abs(p[2] - z) < 0.05;
+  function apply(nav) {
+    if (!nav || nav._vxNavFix) return nav && nav._vxNavFix;
+    const N = nav.nodes; let cut = 0, nodes = 0;
+    if (!N || N.length !== 1228) { nav._vxNavFix = { cut: 0, nodes: 0, skipped: true }; return nav._vxNavFix; }
+    for (const [a, b, ax, ay, az, bx, by, bz] of EDGES) {
+      const A = N[a], B = N[b];
+      if (!A || !B || !near(A.p, ax, ay, az) || !near(B.p, bx, by, bz)) continue;
+      const k = A.edges.findIndex((e) => e.to === b);
+      if (k >= 0) { A.edges.splice(k, 1); cut++; }
+    }
+    for (const [i, x, y, z] of BAD) {
+      const n = N[i]; if (!n || !near(n.p, x, y, z)) continue;
+      nodes++;
+      for (const o of N) { const k = o.edges.findIndex((e) => e.to === i); if (k >= 0) { o.edges.splice(k, 1); cut++; } }
+    }
+    nav._vxNavFix = { cut, nodes };
+    return nav._vxNavFix;
+  }
+  return { apply, EDGES, BAD };
+})();
+
 /* ---- bots.js ---- */
 /* VoxStrike Defuse: bot objectives.  Wraps the existing bot brain (II) so bots
  * plant, escort, retake and defuse instead of wandering.  Fighting is left to
@@ -5885,6 +5916,7 @@ const VXB = (() => {
     const b = this.bot, ms = b.ms;
     // One stuck episode (closed boards, a ledge, a crowd) should be enough to try another route: the
     // original penalty (cost x8) needs several 0.9 s stalls, which loses a retake. Make it x512.
+    if (m.nav && !m.nav._vxNavFix) { try { VXNAVFIX.apply(m.nav); } catch (e) { m.nav._vxNavFix = { err: 1 }; console.error("[bots] navfix", e); } }
     if (m.nav && !m.nav._vxPen) {
       const pen = m.nav.penalize.bind(m.nav);
       m.nav.penalize = (a, c) => { pen(a, c); pen(a, c); pen(a, c); };
@@ -5920,18 +5952,28 @@ const VXB = (() => {
     this.wantUse = use;
     if (use) { this.vxProg = null; return standStill(() => origUpdate.call(this, dt, t)); }
 
-    // No progress for 2.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
-    // block the edges into the node it cannot reach and plan another route.
+    // No progress for 1.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
+    // block the edges into the node it cannot reach and plan another route. A second stall at the
+    // same spot within 8 s means the route itself is bad: step the bot onto its next node.
     if (!this.target && this.path && this.pathIdx < this.path.length) {
       const pr = this.vxProg;
       if (!pr || d2(b.pos, pr.p) > 1.5) this.vxProg = { p: [...b.pos], t };
-      else if (t - pr.t > 2.5) {
+      else if (t - pr.t > 1.5) {
         const nav = m.nav, next = this.path[this.pathIdx];
         const nn = nav.nodes.find((n) => n.p === next) || nav.nearest(next);
         for (const n of nav.nodes) {
           if (d2(n.p, b.pos) > 6) continue;
           for (const e of n.edges) if (e.to === nn.i) e.cost *= 1000;
         }
+        const last = this.vxStall;
+        if (last && t - last.t < 8 && d2(b.pos, last.p) < 4 && ms.onGround) {
+          // second stall here: place the bot on the nearest node that is on the way (never through a player)
+          const here = nav.nearest(b.pos);
+          const ahead = this.path.slice(this.pathIdx, this.pathIdx + 6).map((p) => nav.nodes.find((n) => n.p === p)).filter(Boolean)
+            .find((n) => n.i !== here.i && d2(n.p, b.pos) > 0.8 && d2(n.p, b.pos) < 6 && Math.abs(n.p[1] - b.pos[1]) < 3);
+          if (ahead) { try { ms.place([ahead.p[0], ahead.p[1] + 0.05, ahead.p[2]], ms.yaw); this.pathIdx = this.path.indexOf(ahead.p) + 1; this.vxNudges = (this.vxNudges || 0) + 1; } catch {} }
+          this.vxStall = null;
+        } else this.vxStall = { p: [...b.pos], t };
         this.pickGoal();
         this.vxProg = { p: [...b.pos], t };
       }
@@ -6500,35 +6542,53 @@ const VXT = (() => {
 
   // ================================================================ grenade throws
   const G = 9.81 * 2.07;
-  function throwAt(room, b, type, target) {
-    const dm = room.dm, p = dm.players.get(b.id);
-    if (!p || !(p.grenades[type] > 0) || !room.dmThrow) return false;
-    const eye = b.ms.eyePos ? b.ms.eyePos() : [b.pos[0], b.pos[1] + 1.6, b.pos[2]];
+  // Solve the throw: which strength and pitch put the grenade closest to the target from this eye position.
+  function solveThrow(room, eye, target) {
     const dx = target[0] - eye[0], dz = target[2] - eye[2], R = Math.hypot(dx, dz), h = target[1] - eye[1];
-    const yaw = Math.atan2(-dx, -dz);
-    const speeds = R > 18 ? [["full", 18.5], ["mid", 9.5]] : R > 7 ? [["mid", 9.5], ["full", 18.5]] : [["lob", 4.2], ["mid", 9.5]];
-    let choice = null;
+    const yaw0 = Math.atan2(-dx, -dz);
+    const speeds = R > 18 ? [["full", 18.5], ["mid", 9.5]] : R > 7 ? [["mid", 9.5], ["full", 18.5], ["lob", 4.2]] : [["lob", 4.2], ["mid", 9.5]];
+    const cands = [];
     for (const [k, v] of speeds) {
       const disc = v ** 4 - G * (G * R * R + 2 * h * v * v);
       if (disc < 0) continue;
       for (const sign of [-1, 1]) {
         const th = Math.atan((v * v + sign * Math.sqrt(disc)) / (G * Math.max(0.1, R)));
-        if (th > 1.25) continue;
-        const land = simulate(room, eye, yaw, th, v);
-        const err = land ? d3(land, target) : 99;
-        if (!choice || err < choice.err) choice = { k, th, err };
-        if (err < 3) break;
+        if (th <= 1.25) cands.push({ k, v, th });
       }
-      if (choice && choice.err < 3) break;
     }
-    if (!choice) choice = { k: "full", th: 0.6, err: 99 };
+    let choice = null;
+    const tryYaw = (off) => {
+      const yaw = yaw0 + off;
+      for (const c of cands) {
+        const land = simulate(room, eye, yaw, c.th, c.v);
+        const err = land ? d3(land, target) : 99;
+        if (!choice || err < choice.err) choice = { k: c.k, th: c.th, err, yaw };
+        if (err < 2) return true;
+      }
+      return false;
+    };
+    if (tryYaw(0)) return choice;
+    // the direct flight hits a wall or a ceiling: aim a little to either side and let it bounce in
+    if (!choice || choice.err > 3) for (const off of [0.1, -0.1, 0.22, -0.22, 0.4, -0.4]) if (tryYaw(off)) break;
+    return choice;
+  }
+  const eyeOf = (b) => (b.ms.eyePos ? b.ms.eyePos() : [b.pos[0], b.pos[1] + 1.6, b.pos[2]]);
+  // maxErr: only throw if the grenade is predicted to land within this many metres of the target
+  function throwAt(room, b, type, target, maxErr) {
+    const dm = room.dm, p = dm.players.get(b.id);
+    if (!p || !(p.grenades[type] > 0) || !room.dmThrow) return false;
+    const e0 = eyeOf(b);
+    if (Math.hypot(target[0] - e0[0], target[2] - e0[2]) > 19) return false;     // out of range: keep walking
+    const choice = solveThrow(room, e0, target);
+    if (!choice || (maxErr != null && choice.err > maxErr)) return false;
     // dmThrow aims a little above the crosshair; invert that so the grenade leaves at angle th
     let pitch = choice.th;
     for (let i = 0; i < 5; i++) pitch = choice.th - (10 * Math.PI / 180) * (1 - Math.abs(pitch) / (Math.PI / 2));
-    b.ms.yaw = yaw; b.ms.pitch = pitch;
-    b.lastCmd = { yaw, pitch };
+    b.ms.yaw = choice.yaw; b.ms.pitch = pitch;
+    b.lastCmd = { yaw: choice.yaw, pitch };
     room.dmThrow(b, { type, k: choice.k });
     b.lastCmd = null;
+    (room._vxThrowLog || (room._vxThrowLog = [])).push({ type, err: +choice.err.toFixed(2), k: choice.k, round: dm.round });
     return true;
   }
   function simulate(room, eye, yaw, th, v) {
@@ -6571,7 +6631,15 @@ const VXT = (() => {
         if (!u.b.alive) return false;
         if (dm.liveElapsed < u.when) return true;
         if (u.b.brain && u.b.brain.target && u.type !== "flash") return true;      // busy fighting: later
-        throwAt(room, u.b, u.type, u.at);
+        if (!(dm.players.get(u.b.id)?.grenades[u.type] > 0)) return false;
+        if (u.until == null) u.until = dm.liveElapsed + 40;                        // how long it keeps trying (they walk there first)
+        if (u.nextTry && now < u.nextTry) return true;
+        u.nextTry = now + 0.5;
+        // throw only when the solved flight really lands at the target; otherwise try again from the
+        // next spot along the bot's route, and give up (keeping the grenade) when time runs out
+        if (throwAt(room, u.b, u.type, u.at, u.type === "smoke" ? 3.5 : 3)) return false;
+        if (dm.liveElapsed < u.until) return true;
+        (room._vxExpired || (room._vxExpired = [])).push(u.type + "@" + Math.round(u.b.pos[0]) + "," + Math.round(u.b.pos[2]) + "->" + u.at.map((v) => Math.round(v)).join(","));
         return false;
       });
     }
@@ -6591,7 +6659,7 @@ const VXT = (() => {
   }
   function reset(room) { room._vxPlan = {}; for (const b of room.bots) if (b.brain) b.brain.vx = null; }
 
-  const api = { analyse, roundStart, tick, goal, hold, buyBot, reset, throwAt, tac, persona };
+  const api = { analyse, roundStart, tick, goal, hold, buyBot, reset, throwAt, solveThrow, tac, persona };
   window.VXT = api;      // test / debug hook
   return api;
 })();
@@ -7932,22 +8000,37 @@ const VXC = (() => {
     const vs = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
     if (!vs.length) return null;
     const en = vs.filter((v) => /^en(-|_|$)/i.test(v.lang));
-    const pref = [/UK English Male/i, /Daniel/i, /David/i, /Male/i, /en-GB/i, /en-US/i];
-    for (const re of pref) { const v = en.find((x) => re.test(x.name) || re.test(x.lang)); if (v) return (voicePick = v); }
+    // the natural / neural / network voices sound far less robotic than the built-in offline ones
+    const pref = [/natural|neural/i, /online/i, /Google (US|UK) English/i, /Samantha|Aria|Jenny|Guy|Daniel|Alex|Karen|Serena/i, /en-US/i, /en-GB/i];
+    for (const re of pref) { const v = en.find((x) => re.test(x.name)) || (re.source.startsWith("en-") ? en.find((x) => re.test(x.lang)) : null); if (v) return (voicePick = v); }
     return (voicePick = en[0] || vs[0] || null);
   }
   const voiceQ = [];
-  function voice(text) {
+  // Recorded lines win when present: assets/audio/announcer/<name>.mp3. Otherwise the browser voice.
+  const CLIPS = { "Bomb has been planted.": "bomb_planted", "Bomb has been defused.": "bomb_defused", "Terrorists win.": "terrorists_win", "Counter-Terrorists win.": "counter_terrorists_win" };
+  function speak(text, vol) {
     try {
-      const a = ue.get("audio");
-      if (!a.announcer || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-      const vol = Math.min(1, (a.master ?? 1) * (a.effects ?? 1));
-      if (vol < 0.02) return;
+      if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
       const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.02; u.pitch = 0.72; u.volume = vol;
+      u.rate = 1; u.pitch = 1; u.volume = vol;
       const v = pickVoice(); if (v) u.voice = v;
       speechSynthesis.speak(u);
       voiceQ.push(text);
+    } catch {}
+  }
+  function voice(text) {
+    try {
+      const a = ue.get("audio");
+      if (!a.announcer) return;
+      const vol = Math.min(1, (a.master ?? 1) * (a.effects ?? 1));
+      if (vol < 0.02) return;
+      const key = CLIPS[text];
+      if (key && ye.ctx) {
+        const path = "announcer/" + key + ".mp3";
+        Promise.resolve(ye.loadSample(path)).then((buf) => {
+          if (buf) { ye.playSample([path], { volume: 1.2, rateJitter: 0 }); voiceQ.push(text + " [recorded]"); } else speak(text, vol);
+        }, () => speak(text, vol));
+      } else speak(text, vol);
     } catch {}
   }
 
@@ -8148,7 +8231,14 @@ const VXC = (() => {
     if (root.el) root.el.style.visibility = this.overlay === "buy" ? "hidden" : "";
     if (this.state === "playing" && S.on) {
       buildDom();
-      this.vmGroup.visible = this.player.alive && !(S.c4Out || S.nadeOut || VXF.defusing()) && !this._vmHidden;
+      const outNow = !!(S.c4Out || S.nadeOut || VXF.defusing());
+      // the gun comes back after a grenade / C4 / kit: play its draw animation like a normal weapon switch
+      const W = this.weapons;
+      if (this._vxWasOut && !outNow && this.player.alive && W && W.currentSlot && performance.now() - (this._vxEquipAt || 0) > 250) {
+        try { this._vxEquipAt = performance.now(); W.switchTo(W.currentSlot, true); } catch (e) { console.error("[equip]", e); }
+      }
+      this._vxWasOut = outNow;
+      this.vmGroup.visible = this.player.alive && !outNow && !this._vmHidden;
       this.hudTick(myDt);
       VXF.frame(myDt, S, this);
     } else if (root.el) {
@@ -8259,7 +8349,14 @@ const VXC = (() => {
       VXF.cycleNade(S);
     } else if (S.c4Out || S.nadeOut) {
       const k = kb();
-      if ([k.slot1, k.slot2, k.slot3, k.lastWeapon].includes(e.code)) { S.c4Out = false; S.nadeOut = false; VXF.equipC4(false); VXF.hideNade?.(); }
+      if ([k.slot1, k.slot2, k.slot3, k.lastWeapon].includes(e.code)) {
+        S.c4Out = false; S.nadeOut = false; VXF.equipC4(false); VXF.hideNade?.();
+        // go to the weapon that was asked for, with its draw animation (the game blocks weapon keys while a grenade is out)
+        try {
+          const g = game, W = g && g.weapons, want = e.code === k.slot1 ? 1 : e.code === k.slot2 ? 2 : e.code === k.slot3 ? 3 : (W && (W.lastSlot || W.currentSlot));
+          if (W && g.player && g.player.alive && W.slots && W.slots[want]) { g._vxEquipAt = performance.now(); W.switchTo(want, true); }
+        } catch {}
+      }
     }
   });
   window.addEventListener("wheel", () => {

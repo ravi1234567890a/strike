@@ -537,35 +537,53 @@ const VXT = (() => {
 
   // ================================================================ grenade throws
   const G = 9.81 * 2.07;
-  function throwAt(room, b, type, target) {
-    const dm = room.dm, p = dm.players.get(b.id);
-    if (!p || !(p.grenades[type] > 0) || !room.dmThrow) return false;
-    const eye = b.ms.eyePos ? b.ms.eyePos() : [b.pos[0], b.pos[1] + 1.6, b.pos[2]];
+  // Solve the throw: which strength and pitch put the grenade closest to the target from this eye position.
+  function solveThrow(room, eye, target) {
     const dx = target[0] - eye[0], dz = target[2] - eye[2], R = Math.hypot(dx, dz), h = target[1] - eye[1];
-    const yaw = Math.atan2(-dx, -dz);
-    const speeds = R > 18 ? [["full", 18.5], ["mid", 9.5]] : R > 7 ? [["mid", 9.5], ["full", 18.5]] : [["lob", 4.2], ["mid", 9.5]];
-    let choice = null;
+    const yaw0 = Math.atan2(-dx, -dz);
+    const speeds = R > 18 ? [["full", 18.5], ["mid", 9.5]] : R > 7 ? [["mid", 9.5], ["full", 18.5], ["lob", 4.2]] : [["lob", 4.2], ["mid", 9.5]];
+    const cands = [];
     for (const [k, v] of speeds) {
       const disc = v ** 4 - G * (G * R * R + 2 * h * v * v);
       if (disc < 0) continue;
       for (const sign of [-1, 1]) {
         const th = Math.atan((v * v + sign * Math.sqrt(disc)) / (G * Math.max(0.1, R)));
-        if (th > 1.25) continue;
-        const land = simulate(room, eye, yaw, th, v);
-        const err = land ? d3(land, target) : 99;
-        if (!choice || err < choice.err) choice = { k, th, err };
-        if (err < 3) break;
+        if (th <= 1.25) cands.push({ k, v, th });
       }
-      if (choice && choice.err < 3) break;
     }
-    if (!choice) choice = { k: "full", th: 0.6, err: 99 };
+    let choice = null;
+    const tryYaw = (off) => {
+      const yaw = yaw0 + off;
+      for (const c of cands) {
+        const land = simulate(room, eye, yaw, c.th, c.v);
+        const err = land ? d3(land, target) : 99;
+        if (!choice || err < choice.err) choice = { k: c.k, th: c.th, err, yaw };
+        if (err < 2) return true;
+      }
+      return false;
+    };
+    if (tryYaw(0)) return choice;
+    // the direct flight hits a wall or a ceiling: aim a little to either side and let it bounce in
+    if (!choice || choice.err > 3) for (const off of [0.1, -0.1, 0.22, -0.22, 0.4, -0.4]) if (tryYaw(off)) break;
+    return choice;
+  }
+  const eyeOf = (b) => (b.ms.eyePos ? b.ms.eyePos() : [b.pos[0], b.pos[1] + 1.6, b.pos[2]]);
+  // maxErr: only throw if the grenade is predicted to land within this many metres of the target
+  function throwAt(room, b, type, target, maxErr) {
+    const dm = room.dm, p = dm.players.get(b.id);
+    if (!p || !(p.grenades[type] > 0) || !room.dmThrow) return false;
+    const e0 = eyeOf(b);
+    if (Math.hypot(target[0] - e0[0], target[2] - e0[2]) > 19) return false;     // out of range: keep walking
+    const choice = solveThrow(room, e0, target);
+    if (!choice || (maxErr != null && choice.err > maxErr)) return false;
     // dmThrow aims a little above the crosshair; invert that so the grenade leaves at angle th
     let pitch = choice.th;
     for (let i = 0; i < 5; i++) pitch = choice.th - (10 * Math.PI / 180) * (1 - Math.abs(pitch) / (Math.PI / 2));
-    b.ms.yaw = yaw; b.ms.pitch = pitch;
-    b.lastCmd = { yaw, pitch };
+    b.ms.yaw = choice.yaw; b.ms.pitch = pitch;
+    b.lastCmd = { yaw: choice.yaw, pitch };
     room.dmThrow(b, { type, k: choice.k });
     b.lastCmd = null;
+    (room._vxThrowLog || (room._vxThrowLog = [])).push({ type, err: +choice.err.toFixed(2), k: choice.k, round: dm.round });
     return true;
   }
   function simulate(room, eye, yaw, th, v) {
@@ -608,7 +626,15 @@ const VXT = (() => {
         if (!u.b.alive) return false;
         if (dm.liveElapsed < u.when) return true;
         if (u.b.brain && u.b.brain.target && u.type !== "flash") return true;      // busy fighting: later
-        throwAt(room, u.b, u.type, u.at);
+        if (!(dm.players.get(u.b.id)?.grenades[u.type] > 0)) return false;
+        if (u.until == null) u.until = dm.liveElapsed + 40;                        // how long it keeps trying (they walk there first)
+        if (u.nextTry && now < u.nextTry) return true;
+        u.nextTry = now + 0.5;
+        // throw only when the solved flight really lands at the target; otherwise try again from the
+        // next spot along the bot's route, and give up (keeping the grenade) when time runs out
+        if (throwAt(room, u.b, u.type, u.at, u.type === "smoke" ? 3.5 : 3)) return false;
+        if (dm.liveElapsed < u.until) return true;
+        (room._vxExpired || (room._vxExpired = [])).push(u.type + "@" + Math.round(u.b.pos[0]) + "," + Math.round(u.b.pos[2]) + "->" + u.at.map((v) => Math.round(v)).join(","));
         return false;
       });
     }
@@ -628,7 +654,7 @@ const VXT = (() => {
   }
   function reset(room) { room._vxPlan = {}; for (const b of room.bots) if (b.brain) b.brain.vx = null; }
 
-  const api = { analyse, roundStart, tick, goal, hold, buyBot, reset, throwAt, tac, persona };
+  const api = { analyse, roundStart, tick, goal, hold, buyBot, reset, throwAt, solveThrow, tac, persona };
   window.VXT = api;      // test / debug hook
   return api;
 })();

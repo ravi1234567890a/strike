@@ -192,22 +192,37 @@ const VXC = (() => {
     const vs = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
     if (!vs.length) return null;
     const en = vs.filter((v) => /^en(-|_|$)/i.test(v.lang));
-    const pref = [/UK English Male/i, /Daniel/i, /David/i, /Male/i, /en-GB/i, /en-US/i];
-    for (const re of pref) { const v = en.find((x) => re.test(x.name) || re.test(x.lang)); if (v) return (voicePick = v); }
+    // the natural / neural / network voices sound far less robotic than the built-in offline ones
+    const pref = [/natural|neural/i, /online/i, /Google (US|UK) English/i, /Samantha|Aria|Jenny|Guy|Daniel|Alex|Karen|Serena/i, /en-US/i, /en-GB/i];
+    for (const re of pref) { const v = en.find((x) => re.test(x.name)) || (re.source.startsWith("en-") ? en.find((x) => re.test(x.lang)) : null); if (v) return (voicePick = v); }
     return (voicePick = en[0] || vs[0] || null);
   }
   const voiceQ = [];
-  function voice(text) {
+  // Recorded lines win when present: assets/audio/announcer/<name>.mp3. Otherwise the browser voice.
+  const CLIPS = { "Bomb has been planted.": "bomb_planted", "Bomb has been defused.": "bomb_defused", "Terrorists win.": "terrorists_win", "Counter-Terrorists win.": "counter_terrorists_win" };
+  function speak(text, vol) {
     try {
-      const a = ue.get("audio");
-      if (!a.announcer || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-      const vol = Math.min(1, (a.master ?? 1) * (a.effects ?? 1));
-      if (vol < 0.02) return;
+      if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
       const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.02; u.pitch = 0.72; u.volume = vol;
+      u.rate = 1; u.pitch = 1; u.volume = vol;
       const v = pickVoice(); if (v) u.voice = v;
       speechSynthesis.speak(u);
       voiceQ.push(text);
+    } catch {}
+  }
+  function voice(text) {
+    try {
+      const a = ue.get("audio");
+      if (!a.announcer) return;
+      const vol = Math.min(1, (a.master ?? 1) * (a.effects ?? 1));
+      if (vol < 0.02) return;
+      const key = CLIPS[text];
+      if (key && ye.ctx) {
+        const path = "announcer/" + key + ".mp3";
+        Promise.resolve(ye.loadSample(path)).then((buf) => {
+          if (buf) { ye.playSample([path], { volume: 1.2, rateJitter: 0 }); voiceQ.push(text + " [recorded]"); } else speak(text, vol);
+        }, () => speak(text, vol));
+      } else speak(text, vol);
     } catch {}
   }
 
@@ -408,7 +423,14 @@ const VXC = (() => {
     if (root.el) root.el.style.visibility = this.overlay === "buy" ? "hidden" : "";
     if (this.state === "playing" && S.on) {
       buildDom();
-      this.vmGroup.visible = this.player.alive && !(S.c4Out || S.nadeOut || VXF.defusing()) && !this._vmHidden;
+      const outNow = !!(S.c4Out || S.nadeOut || VXF.defusing());
+      // the gun comes back after a grenade / C4 / kit: play its draw animation like a normal weapon switch
+      const W = this.weapons;
+      if (this._vxWasOut && !outNow && this.player.alive && W && W.currentSlot && performance.now() - (this._vxEquipAt || 0) > 250) {
+        try { this._vxEquipAt = performance.now(); W.switchTo(W.currentSlot, true); } catch (e) { console.error("[equip]", e); }
+      }
+      this._vxWasOut = outNow;
+      this.vmGroup.visible = this.player.alive && !outNow && !this._vmHidden;
       this.hudTick(myDt);
       VXF.frame(myDt, S, this);
     } else if (root.el) {
@@ -519,7 +541,14 @@ const VXC = (() => {
       VXF.cycleNade(S);
     } else if (S.c4Out || S.nadeOut) {
       const k = kb();
-      if ([k.slot1, k.slot2, k.slot3, k.lastWeapon].includes(e.code)) { S.c4Out = false; S.nadeOut = false; VXF.equipC4(false); VXF.hideNade?.(); }
+      if ([k.slot1, k.slot2, k.slot3, k.lastWeapon].includes(e.code)) {
+        S.c4Out = false; S.nadeOut = false; VXF.equipC4(false); VXF.hideNade?.();
+        // go to the weapon that was asked for, with its draw animation (the game blocks weapon keys while a grenade is out)
+        try {
+          const g = game, W = g && g.weapons, want = e.code === k.slot1 ? 1 : e.code === k.slot2 ? 2 : e.code === k.slot3 ? 3 : (W && (W.lastSlot || W.currentSlot));
+          if (W && g.player && g.player.alive && W.slots && W.slots[want]) { g._vxEquipAt = performance.now(); W.switchTo(want, true); }
+        } catch {}
+      }
     }
   });
   window.addEventListener("wheel", () => {

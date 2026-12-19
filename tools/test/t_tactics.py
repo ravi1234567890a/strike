@@ -24,6 +24,8 @@ def main():
             if d['phase'] == 'ended' and d.get('_p') is None:
                 pass
             if d['round'] >= int(__import__('os').environ.get('ROUNDS','7')): break
+        print('throw log (type, predicted miss m):', host_eval(g, "return (r._vxThrowLog||[]).map(x=>x.type+':'+x.err)"))
+        print('gave up:', host_eval(g, "return r._vxExpired||[]"))
         print('final score', dm(g)['score'])
         th = g.js("JSON.stringify(window.__thrown)"); import json as J; th = J.loads(th)
         print('grenades thrown by bots:', len(th), collections.Counter((x[0], x[1]) for x in th))

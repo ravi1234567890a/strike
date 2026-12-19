@@ -59,6 +59,7 @@ const VXB = (() => {
     const b = this.bot, ms = b.ms;
     // One stuck episode (closed boards, a ledge, a crowd) should be enough to try another route: the
     // original penalty (cost x8) needs several 0.9 s stalls, which loses a retake. Make it x512.
+    if (m.nav && !m.nav._vxNavFix) { try { VXNAVFIX.apply(m.nav); } catch (e) { m.nav._vxNavFix = { err: 1 }; console.error("[bots] navfix", e); } }
     if (m.nav && !m.nav._vxPen) {
       const pen = m.nav.penalize.bind(m.nav);
       m.nav.penalize = (a, c) => { pen(a, c); pen(a, c); pen(a, c); };
@@ -94,18 +95,28 @@ const VXB = (() => {
     this.wantUse = use;
     if (use) { this.vxProg = null; return standStill(() => origUpdate.call(this, dt, t)); }
 
-    // No progress for 2.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
-    // block the edges into the node it cannot reach and plan another route.
+    // No progress for 1.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
+    // block the edges into the node it cannot reach and plan another route. A second stall at the
+    // same spot within 8 s means the route itself is bad: step the bot onto its next node.
     if (!this.target && this.path && this.pathIdx < this.path.length) {
       const pr = this.vxProg;
       if (!pr || d2(b.pos, pr.p) > 1.5) this.vxProg = { p: [...b.pos], t };
-      else if (t - pr.t > 2.5) {
+      else if (t - pr.t > 1.5) {
         const nav = m.nav, next = this.path[this.pathIdx];
         const nn = nav.nodes.find((n) => n.p === next) || nav.nearest(next);
         for (const n of nav.nodes) {
           if (d2(n.p, b.pos) > 6) continue;
           for (const e of n.edges) if (e.to === nn.i) e.cost *= 1000;
         }
+        const last = this.vxStall;
+        if (last && t - last.t < 8 && d2(b.pos, last.p) < 4 && ms.onGround) {
+          // second stall here: place the bot on the nearest node that is on the way (never through a player)
+          const here = nav.nearest(b.pos);
+          const ahead = this.path.slice(this.pathIdx, this.pathIdx + 6).map((p) => nav.nodes.find((n) => n.p === p)).filter(Boolean)
+            .find((n) => n.i !== here.i && d2(n.p, b.pos) > 0.8 && d2(n.p, b.pos) < 6 && Math.abs(n.p[1] - b.pos[1]) < 3);
+          if (ahead) { try { ms.place([ahead.p[0], ahead.p[1] + 0.05, ahead.p[2]], ms.yaw); this.pathIdx = this.path.indexOf(ahead.p) + 1; this.vxNudges = (this.vxNudges || 0) + 1; } catch {} }
+          this.vxStall = null;
+        } else this.vxStall = { p: [...b.pos], t };
         this.pickGoal();
         this.vxProg = { p: [...b.pos], t };
       }
