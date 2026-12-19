@@ -72,7 +72,11 @@ const VXC = (() => {
   _I.prototype.buttons = function () {
     let b = buttons.call(this);
     if (!S.on) return b;
-    if (busyNow()) b &= ~MOVE;
+    if (busyNow()) {
+      const duck = b & 32;
+      b &= ~MOVE;
+      if (usingNow()) b |= S.c4Out ? 32 : duck;   // mirror the host: kneel to plant, keep crouch to defuse
+    }
     if (S.c4Out) b |= BIT_C4;
     if (useHeld()) b |= BIT_USE;
     return b;
@@ -173,6 +177,40 @@ const VXC = (() => {
   const REASON = {
     eliminated: "ENEMY ELIMINATED", time: "TIME RAN OUT", bomb: "THE BOMB EXPLODED", defuse: "THE BOMB HAS BEEN DEFUSED",
   };
+  // ------------------------------------------------------- announcer (browser text-to-speech)
+  // The sound pack has no announcer lines, so the CS ones are spoken by the browser's voice.
+  ru.audio.announcer = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(np) || "null");
+    const a = raw && raw.audio;
+    ue.data.audio.announcer = a && typeof a.announcer === "boolean" ? a.announcer : true;
+  } catch { ue.data.audio.announcer = true; }
+  ZS.audio.push(["announcer", "Announcer voice", "toggle", { desc: "\u201cBomb has been planted\u201d, \u201cTerrorists win\u201d\u2026 spoken by the browser's text-to-speech voice." }]);
+  let voicePick = null;
+  function pickVoice() {
+    if (voicePick !== null) return voicePick;
+    const vs = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
+    if (!vs.length) return null;
+    const en = vs.filter((v) => /^en(-|_|$)/i.test(v.lang));
+    const pref = [/UK English Male/i, /Daniel/i, /David/i, /Male/i, /en-GB/i, /en-US/i];
+    for (const re of pref) { const v = en.find((x) => re.test(x.name) || re.test(x.lang)); if (v) return (voicePick = v); }
+    return (voicePick = en[0] || vs[0] || null);
+  }
+  const voiceQ = [];
+  function voice(text) {
+    try {
+      const a = ue.get("audio");
+      if (!a.announcer || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
+      const vol = Math.min(1, (a.master ?? 1) * (a.effects ?? 1));
+      if (vol < 0.02) return;
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.02; u.pitch = 0.72; u.volume = vol;
+      const v = pickVoice(); if (v) u.voice = v;
+      speechSynthesis.speak(u);
+      voiceQ.push(text);
+    } catch {}
+  }
+
   function onEvent(ev) {
     const me = myId();
     switch (ev.type) {
@@ -193,6 +231,7 @@ const VXC = (() => {
         VXF.planted(S.snap.bomb.pos, ev.id === me);
         game.hud.notice(`THE BOMB HAS BEEN PLANTED · SITE ${ev.site}`);
         banner("BOMB PLANTED", `SITE ${ev.site}`, "T");
+        voice("Bomb has been planted.");
         S.c4Out = false;
         break;
       case "bomb_dropped": VXF.dropped(S.snap.bomb.pos); game.hud.notice("THE BOMB HAS BEEN DROPPED"); break;
@@ -203,6 +242,8 @@ const VXC = (() => {
         const w = ev.winner;
         VXF.roundEnd(ev.reason);
         banner(w === "T" ? "TERRORISTS WIN" : "COUNTER-TERRORISTS WIN", REASON[ev.reason] || "", w);
+        if (ev.reason === "defuse") voice("Bomb has been defused.");
+        voice(w === "T" ? "Terrorists win." : "Counter-Terrorists win.");
         S.c4Out = false;
         game.updateScores();
         break;
@@ -221,6 +262,40 @@ const VXC = (() => {
       default: break;
     }
   }
+
+  // ------------------------------------------------- radar: the bomb (Terrorists' view, like CS)
+  const radarUpdate = XS.prototype.update;
+  XS.prototype.update = function (dt, me, ents) {
+    radarUpdate.call(this, dt, me, ents);
+    try {
+      if (!S.on || !S.snap || this.pending !== 0 || me.team !== "T") return;
+      const b = S.snap.bomb;
+      let pos = null, carried = false;
+      if (b.state === "dropped" || b.state === "planted") pos = b.pos;
+      else if (b.state === "carried") {
+        const pl = S.pl || {};
+        const c = ents.find((e) => e.alive && e !== me && e.eid != null && pl[e.eid] && pl[e.eid][2]);
+        if (c) { pos = c.pos; carried = true; }
+      }
+      if (!pos) return;
+      const cv = this.canvas, sz = cv.width, o = sz / 2, l = o / qS;
+      const sn = Math.sin(me.yaw), cs_ = Math.cos(me.yaw), h = me.pos[0], u = me.pos[2];
+      let x = ((pos[0] - h) * cs_ - (pos[2] - u) * sn) * l, y = ((pos[0] - h) * sn + (pos[2] - u) * cs_) * l;
+      const E = Math.hypot(x, y), w = o * 0.88;
+      if (E > w) { x *= w / E; y *= w / E; }
+      const c2 = cv.getContext("2d");
+      const k = sz / 220, bx = o + x + (carried ? 7 * k : 0), by = o + y - (carried ? 7 * k : 0);
+      const pulse = b.state === "planted" ? 0.6 + 0.4 * Math.abs(Math.sin(performance.now() / 260)) : 1;
+      c2.save();
+      c2.globalAlpha = pulse;
+      c2.fillStyle = b.state === "planted" ? "#ff3b30" : "#ff9f1a";
+      c2.strokeStyle = "#1a1a1a"; c2.lineWidth = 1.5 * k;
+      c2.beginPath(); c2.rect(bx - 6 * k, by - 4 * k, 12 * k, 8 * k); c2.fill(); c2.stroke();
+      c2.fillStyle = "#1a1a1a"; c2.font = `800 ${Math.round(6 * k)}px Arial,sans-serif`; c2.textAlign = "center"; c2.textBaseline = "middle";
+      c2.fillText("C4", bx, by + 0.3 * k);
+      c2.restore();
+    } catch {}
+  };
 
   // ------------------------------------------------- CS-style scoreboard
   const GLYPH = { eliminated: "\u2620", time: "\u23F1", bomb: "\u2739", defuse: "\u2702" };
@@ -580,7 +655,7 @@ const VXC = (() => {
     } catch (e) { console.warn("[defuse] mode selector", e); }
   };
 
-  const api = { S, banner, toast, usingNow, busyNow, clockLeft, since, get game() { return game; } };
+  const api = { S, banner, toast, usingNow, busyNow, clockLeft, since, voiceQ, get game() { return game; } };
   window.__vxdm = api;   // debugging / test hook
   return api;
 })();

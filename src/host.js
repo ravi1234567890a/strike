@@ -361,7 +361,11 @@ const VXH = (() => {
     let b = t.buttons;
     const frozen = m.phase === "freeze" || m.phase === "matchover";
     const lock = this.dmUseNow(e);
-    if (frozen || lock) b &= ~MOVE_MASK;
+    if (frozen || lock) {
+      const duck = b & 32;
+      b &= ~MOVE_MASK;
+      if (lock) b |= e.c4Out ? 32 : duck;       // the planter kneels (CS); a defuser may stay crouched
+    }
     if (frozen || lock || e.c4Out || e.nadeOut) b &= ~ACT_MASK;
     e.reloading && (lock || e.c4Out) && (e.reloading = false);
     return orig.runCmd.call(this, e, b === t.buttons ? t : { ...t, buttons: b });
