@@ -83,7 +83,8 @@ const VXGFX = (() => {
     const name = (typeof ip !== "undefined" && ip) ? "medium" : DEF.preset;
     for (const [k, v] of Object.entries(PRESETS[name])) ue.data.video[k] = v;
     ue.data.video.preset = name;
-    try { ue.save && ue.save(); } catch {}
+    // save after every add-on module has taught the store its keys (saving now would drop theirs)
+    setTimeout(() => { try { ue.save && ue.save(); } catch {} }, 0);
   }
 
   // ------------------------------------------------------------ anisotropy
@@ -530,7 +531,7 @@ const VXGFX = (() => {
 
   // ------------------------------------------------------------ performance overlay
   const hud = document.createElement("div");
-  hud.id = "vx-perf";
+  hud.id = "vx-perf-gfx";
   hud.style.cssText = "position:fixed;left:8px;bottom:28px;z-index:60;font:600 11px/1.35 ui-monospace,Menlo,Consolas,monospace;color:#e8eef2;" +
     "background:#0b0f14b8;padding:6px 8px;border:1px solid #ffffff22;pointer-events:none;white-space:pre;display:none";
   document.body.appendChild(hud);
@@ -542,7 +543,8 @@ const VXGFX = (() => {
     lastT = now;
     const info = game.renderer.info;
     calls = info.render.calls; tris = info.render.triangles;
-    info.reset();
+    // the Phase 0 overlay (src/perf.js) resets the counters itself, after the frame
+    if (!(ZS.debug && ZS.debug.some((r) => r[0] === "perfOverlay"))) info.reset();
     if (!V().perfHud || game.state !== "playing") { hud.style.display = "none"; return; }
     if (now - lastDraw < 250 || ft.length < 10) return;
     lastDraw = now;

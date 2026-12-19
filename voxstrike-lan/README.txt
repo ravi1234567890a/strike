@@ -83,6 +83,19 @@ KNOWN APPROXIMATIONS (not verified against the real game)
    reload times, buy zone = 32 m around your spawn. Moving, jumping and grenade flight use the Counter-Strike
    numbers (gravity 800, jump 301.99, grenade speeds 675 / 438.75 / 202.5), but it is a different engine, so
    it is close, not identical. Only one map (Mirage) is in this version.
+
+SPEED TEST (TIMEDEMO) AND DEBUG REPORT (Settings -> DEBUG)
+   Timedemo: from the main menu open Settings -> DEBUG and press RUN next to Timedemo. A bot round plays
+   by itself for about a minute while the camera flies from T spawn through mid to A (smoke, molotov,
+   C4 blast). Don't touch the mouse or keyboard until the results appear. Then press COPY RESULTS and
+   paste them into a message. DOWNLOAD CSV saves the frame-by-frame numbers to Downloads.
+   Plug the Chromebook in first and close other tabs, so the numbers are not from a slowed-down laptop.
+   Performance overlay (toggle): live fps, frame time, draw calls, memory and a frame-time graph.
+   Debug report: press COPY when something goes wrong and paste it into a message.
+
+KNOWN APPROXIMATIONS (not measured against the real game)
+   Bombsite boxes on this Mirage, bomb beep curve, grenade fuse times / smoke size and duration / fire
+   damage / HE falloff / flash duration, bomb blast radius, throw speeds, buy zone = 32 m around your spawn.
    The C4 / defuse kit / grenade models are the ones supplied with the project; bomb and grenade sounds are
    synthesized in the browser. Explosion, smoke and fire sprites: Kenney Particle Pack (CC0, kenney.nl),
    see assets/textures/fx/LICENSE-kenney-particle-pack.txt.

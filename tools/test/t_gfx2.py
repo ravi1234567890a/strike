@@ -29,7 +29,7 @@ def main():
             g.shot(f"{OUT}/gfx_lm_{f}.png")
         g.js("window.__vxgfxSet('perfHud', true)"); time.sleep(2)
         g.shot(f"{OUT}/gfx_perfhud.png")
-        print("perf hud:", g.js("document.getElementById('vx-perf').textContent"))
+        print("perf hud:", g.js("document.getElementById('vx-perf-gfx').textContent"))
         print("preset now:", g.js("window.__voxstrike && JSON.stringify(window.__debug ? 0 : 0)"), g.js("localStorage.getItem('voxstrike.settings.v1') ? 1 : 0"))
         print("errors", g.errors[:5])
 

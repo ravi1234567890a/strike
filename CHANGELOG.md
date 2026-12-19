@@ -1,6 +1,7 @@
 # Changelog
 
 ## Final release
+- **Phase 0 measurement tools (merged from a parallel branch):** Settings > DEBUG performance overlay, timedemo, debug report, nav check, `docs/FIDELITY.md`. The nav check reports 108 of 4,616 bot nav edges that fail with the game's own movement code (`docs/nav-report.md`); they are not fixed yet.
 - **Rules (CS2 competitive numbers):** freeze 15 s, buy 20 s, round 1:55, C4 40 s, plant 3.2 s with the planter kneeling, defuse 10 s / 5 s with kit; MR12 with MR3 overtime and $10,000; loss-bonus ladder that steps down after a win (lost pistol round pays $1,900); $600 plant-but-lose award; $50 CT award per T killed; CS2 kill rewards; FAMAS $1,950, MP7 $1,400.
 - **Dropping the bomb:** G with the C4 out; walk over it to pick it up. Radar shows the dropped / carried / planted bomb to Terrorists.
 - **Spectating:** death cam, then a living teammate (mouse 1/2 to cycle, Space for first person / chase).

@@ -9,7 +9,9 @@ base, so running it twice gives the same file.
 
     python3 -I tools/build_defuse.py
 """
+import datetime
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,7 +20,8 @@ BASE = ROOT / "base" / "voxstrike-lan.html"
 OUT = ROOT / "voxstrike-lan" / "voxstrike-lan.html"
 RULES = ROOT / "src" / "rules" / "defuse-rules.mjs"
 MODULES = ["physics-fix.js", "cs-data.js", "gfx.js", "host.js", "bots.js", "bot-tactics.js", "client-fx.js", "grenades-host.js", "fx-particles.js",
-           "grenades-client.js", "client.js", "spectate.js", "menu.js", "lobby.js", "skins-data.js", "skins.js"]
+           "grenades-client.js", "client.js", "spectate.js", "menu.js", "lobby.js", "skins-data.js", "skins.js",
+           "bench-stats.js", "perf.js", "timedemo.js", "nav-check.js"]
 # The LAN build stubbed the equipped-skin lookups as consts; make them assignable so
 # src/skins.js can restore them (each pattern must occur exactly once).
 SUBST = [
@@ -38,6 +41,18 @@ def rules_block() -> str:
     return "const VXD = (() => {\n" + src + f"\nreturn {{ {', '.join(names)} }};\n}})();\n"
 
 
+def build_info() -> str:
+    """Version stamp shown in the debug report and timedemo results: git commit + build date."""
+    try:
+        commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "src", "base"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        commit, dirty = "", ""
+    commit = (commit or "unknown") + ("+changes" if dirty else "")
+    built = datetime.date.today().isoformat()
+    return f'const VX_BUILD = Object.freeze({{ commit: "{commit}", built: "{built}" }});\n'
+
+
 def main() -> None:
     html = BASE.read_text()
     if MARK in html:
@@ -51,7 +66,7 @@ def main() -> None:
     if not tail:
         sys.exit("cannot find the end of the game module")
     cut = tail.end() - len("</script>")
-    parts = [MARK, rules_block()]
+    parts = [MARK, build_info(), rules_block()]
     for m in MODULES:
         p = ROOT / "src" / m
         if p.exists():
