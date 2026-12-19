@@ -373,12 +373,31 @@ const VXH = (() => {
     switch (t.t) {
       case "buy": return;                 // old free-for-all buy menu
       case "dmbuy": return this.dmBuy(e, t);
+      case "dmdrop": return this.dmDropBomb(e);
       case "nade": return this.dmThrow?.(e, t);
       default: return orig.receive.call(this, e, t);
     }
   };
 
   P.dmMsg = function (e, text) { this.io.send(e, { t: "dmmsg", text }); };
+
+  /* G with the bomb out: toss it a metre ahead (short of walls), onto the floor. */
+  P.dmDropBomb = function (e) {
+    const m = this.dm;
+    if (!m || !e.alive || m.bomb.state !== "carried" || m.bomb.carrier !== e.id) return;
+    const yaw = e.yaw ?? (e.ms && e.ms.yaw) ?? 0;
+    const dir = [-Math.sin(yaw), 0, -Math.cos(yaw)];
+    const o = [e.pos[0], e.pos[1] + 0.9, e.pos[2]];
+    let d = 1.9;
+    try { const h = this.world.raycast(o, dir, 2.3); if (h) d = Math.max(0.15, h.t - 0.35); } catch {}
+    const p = [o[0] + dir[0] * d, o[1], o[2] + dir[2] * d];
+    try { const f = this.world.raycast(p, [0, -1, 0], 4); p[1] = f ? p[1] - f.t + 0.02 : e.pos[1]; } catch { p[1] = e.pos[1]; }
+    if (m.dropBomb(e.id, p)) {
+      e.c4Out = false;
+      const ev = m.drain();
+      if (ev.length) { this.dmHandle(ev); this.dmBroadcast(ev); }
+    }
+  };
 
   P.dmBuy = function (e, t) {
     const m = this.dm, p = m.players.get(e.id);

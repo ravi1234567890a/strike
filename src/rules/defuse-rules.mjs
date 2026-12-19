@@ -15,7 +15,7 @@ export const CS = Object.freeze({
   roundEndDelay: 7,
   // Reach (metres)
   defuseReach: 1.6,       // ~62 units
-  pickupReach: 1.5,
+  pickupReach: 1.0,       // walk over it
   // Match
   startMoney: 800,
   maxMoney: 16000,
@@ -97,6 +97,7 @@ export class DefuseMatch {
     this._switched = false;
     this.phase = 'idle';           // idle|freeze|live|planted|ended|matchover
     this.t = 0;                    // phase clock
+    this.clock = 0;                // match clock (seconds), for short timers
     this.liveElapsed = 0;
     this.winner = null;
     this.reason = null;
@@ -224,7 +225,9 @@ export class DefuseMatch {
   // ---- per-tick update -------------------------------------------------
   // inputs[id] = { pos:[x,y,z], onGround:boolean, use:boolean }
   update(dt, inputs = {}) {
+    this.clock += dt;
     if (this.phase === 'freeze') {
+      this.pickupBomb(inputs);
       this.t -= dt;
       if (this.t <= 0) { this.phase = 'live'; this.liveElapsed = -this.t; this.t = 0; this.emit('round_live'); }
       return;
@@ -252,9 +255,20 @@ export class DefuseMatch {
     }
   }
 
+  // G with the bomb in hand: it lands at pos; the dropper cannot take it back for a moment.
+  dropBomb(id, pos) {
+    if (this.bomb.state !== 'carried' || this.bomb.carrier !== id) return false;
+    if (this.phase !== 'freeze' && this.phase !== 'live') return false;
+    if (this.plant && this.plant.id === id) this.plant = null;
+    this.bomb = { state: 'dropped', carrier: null, pos: [...pos], site: null, dropBy: id, dropAt: this.clock };
+    this.emit('bomb_dropped', { id, manual: true });
+    return true;
+  }
+
   pickupBomb(inputs) {
     if (this.bomb.state !== 'dropped') return;
     for (const p of this.alive('T')) {
+      if (p.id === this.bomb.dropBy && this.clock - this.bomb.dropAt < 1.5) continue;
       const inp = inputs[p.id];
       if (inp && dist(inp.pos, this.bomb.pos) <= this.cfg.pickupReach) {
         this.bomb = { state: 'carried', carrier: p.id, pos: null, site: null };

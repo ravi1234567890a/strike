@@ -417,7 +417,16 @@ const VXC = (() => {
   };
   // Dead players keep looking at where they died, no scoreboard changes needed.
 
-  // ------------------------------------------------------------ keys (4 / 5)
+  // ------------------------------------------------------------ keys (4 / 5 / G)
+  let suppressDrop = 0;
+  const wrapDrops = () => {
+    const d = game && game.drops;
+    if (!d || d.vxWrapped) return;
+    d.vxWrapped = true;
+    const throwHeld = d.throwHeld.bind(d);
+    d.throwHeld = (...a) => (performance.now() < suppressDrop ? undefined : throwHeld(...a));
+  };
+  setInterval(wrapDrops, 1000);
   window.addEventListener("keydown", (e) => {
     if (!game || !S.on || game.state !== "playing" || game.overlay || !Ce.enabled || Ce.capture || e.repeat) return;
     if (!game.player.alive) return;
@@ -425,6 +434,12 @@ const VXC = (() => {
     if (e.code === "Digit5") {
       if (S.me.bomb) { S.c4Out = !S.c4Out; S.nadeOut = false; VXF.equipC4(S.c4Out); }
       else toast("YOU DO NOT HAVE THE BOMB");
+    } else if (e.code === kb().drop && S.c4Out && S.me.bomb) {
+      // G with the bomb in hand drops the bomb (not the gun behind it)
+      Ce.pressedCodes && Ce.pressedCodes.delete(e.code);
+      suppressDrop = performance.now() + 250;
+      S.c4Out = false; VXF.equipC4(false);
+      game.session.net && game.session.net.send("dmdrop", {});
     } else if (e.code === "Digit4") {
       VXF.cycleNade(S);
     } else if (S.c4Out || S.nadeOut) {
