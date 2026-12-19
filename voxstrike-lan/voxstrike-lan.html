@@ -6071,7 +6071,16 @@ const VXF = (() => {
     const idx = ["finger_index_0_R", "finger_index_1_R", "finger_index_2_R"].map(bone);
     const thumb = ["finger_thumb_0_R", "finger_thumb_1_R"].map(bone);
     r.mount.updateMatrixWorld(true);
-    return { r, wb, idx, thumb, handR: bone("hand_R"), handL: bone("hand_L") };
+    // The game's arm skeleton is FLAT: every bone is a direct child of cs_space and the animation poses
+    // each one in model space, so IK has to move whole groups (upper arm, forearm, hand + fingers).
+    const all = []; r.root.traverse((o) => { if (o.isBone) all.push(o); });
+    const group = (re) => all.filter((o) => re.test(o.name));
+    const arm = (sd) => ({
+      upper: group(new RegExp(`^arm_upper_${sd}(_TWIST1?)?$`)), lower: group(new RegExp(`^arm_lower_${sd}(_TWIST1?)?$`)),
+      hand: group(new RegExp(`^(hand_${sd}|finger_.*_${sd})$`)),
+      S: bone(`arm_upper_${sd}`), E: bone(`arm_lower_${sd}`), W: bone(`hand_${sd}`), tip: bone(`finger_index_2_${sd}`) || bone(`hand_${sd}`),
+    });
+    return { r, wb, idx, thumb, handR: bone("hand_R"), handL: bone("hand_L"), cs: r.root.getObjectByName("cs_space"), R: arm("R"), L: arm("L") };
   }
   // keep a child of a (scaled) bone at true metre scale
   function unscaledHolder(parent) {
@@ -6082,6 +6091,51 @@ const VXF = (() => {
     const inner = new T.Group(); h.add(inner);
     parent.add(h);
     return inner;
+  }
+
+  // ---------------------------------------------------------------- arm IK (flat skeleton)
+  const _q = new T.Quaternion(), _v1 = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3(), _n = new T.Vector3();
+  function rotateGroup(bones, pivot, q) {
+    for (const b of bones) { b.position.sub(pivot).applyQuaternion(q).add(pivot); b.quaternion.premultiply(q); }
+  }
+  /* Two-bone IK in cs_space for one arm: moves the wrist to `wT` (cs_space), bending the elbow in its
+   * current plane.  Upper arm, forearm and hand groups are rotated rigidly about shoulder and elbow. */
+  function solveArm(a, wT) {
+    if (!a.S || !a.E || !a.W) return;
+    const S = a.S.position.clone();
+    const up = [...a.upper, ...a.lower, ...a.hand], low = [...a.lower, ...a.hand];
+    const l1 = a.E.position.distanceTo(S), l2 = a.W.position.distanceTo(a.E.position);
+    // 1. swing the whole arm so the wrist points at the target
+    _v1.copy(a.W.position).sub(S).normalize(); _v2.copy(wT).sub(S);
+    const d = Math.min(Math.max(_v2.length(), Math.abs(l1 - l2) + 1e-3), l1 + l2 - 1e-3);
+    _v2.normalize();
+    _q.setFromUnitVectors(_v1, _v2); rotateGroup(up, S, _q);
+    // 2. place the elbow so that shoulder-elbow-wrist spans distance d
+    const E0 = a.E.position.clone();
+    _n.copy(E0).sub(S).cross(_v2);
+    if (_n.lengthSq() < 1e-8) _n.set(0, 0, 1);
+    _n.normalize();
+    const alpha = Math.acos(Math.min(1, Math.max(-1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d))));
+    _v3.copy(_v2).applyAxisAngle(_n, -alpha);          // keeps the elbow on its current side
+    const Estar = S.clone().addScaledVector(_v3, l1);
+    _v1.copy(E0).sub(S).normalize(); _v3.copy(Estar).sub(S).normalize();
+    _q.setFromUnitVectors(_v1, _v3); rotateGroup(up, S, _q);
+    // 3. bend the forearm onto the target
+    const target = S.clone().addScaledVector(_v2, d);
+    _v1.copy(a.W.position).sub(Estar).normalize(); _v3.copy(target).sub(Estar).normalize();
+    _q.setFromUnitVectors(_v1, _v3); rotateGroup(low, Estar, _q);
+  }
+  /* Put a point of the hand (`eff`: the index fingertip or the wrist) on a WORLD position. */
+  function reach(rig, a, eff, worldTarget, weight = 1) {
+    if (!rig.cs || !a.W) return;
+    rig.r.mount.updateMatrixWorld(true);
+    const tl = rig.cs.worldToLocal(worldTarget.clone());
+    for (let it = 0; it < 2; it++) {
+      const off = a.W.position.clone().sub(eff.position);           // wrist relative to the effector
+      const want = tl.clone().add(off);
+      if (weight < 1) want.lerp(a.W.position, 1 - weight);
+      solveArm(a, want);
+    }
   }
 
   // ---------------------------------------------------------- viewmodels
@@ -6100,12 +6154,14 @@ const VXF = (() => {
     if (rig) { vm.root.add(rig.r.mount); rig.r.mount.position.fromArray(RIG.root); vm.rig = rig; }
     const parent = rig && rig.wb ? rig.wb : vm.root;
     if (c4) {
-      const holder = unscaledHolder(parent), mount = normalised(c4.scene, POSE.c4.len);
+      const holder = new T.Group(), mount = normalised(c4.scene, POSE.c4.len);
+      vm.root.add(holder);
       holder.add(mount);
       const mixer = new T.AnimationMixer(c4.scene);
       const act = {};
       for (const clip of c4.animations) { const a = mixer.clipAction(clip); a.setLoop(T.LoopOnce, 1); a.clampWhenFinished = false; act[clip.name] = a; }
-      vm.c4 = { holder, mount, mixer, act, scene: c4.scene, size: mount.userData.size };
+      const keyNode = (dgt) => c4.scene.getObjectByName(String(dgt));
+      vm.c4 = { holder, mount, mixer, act, scene: c4.scene, size: mount.userData.size, keyNode };
     }
     if (kit) {
       const holder = unscaledHolder(parent), mount = normalised(kit.scene, POSE.kit.len);
@@ -6143,7 +6199,7 @@ const VXF = (() => {
     const t = performance.now() / 1000;
     const myPlant = snap && snap.plant && snap.plant.id === me;
     const myDef = snap && snap.defuse && snap.defuse.id === me;
-    const wantC4 = (S.c4Out || myPlant) && g.player.alive && !!vm.c4;
+    const wantC4 = (S.c4Out || myPlant || (vm.placeAt && performance.now() - vm.placeAt < 420)) && g.player.alive && !!vm.c4;
     const wantKit = myDef && g.player.alive;
     vm.show = lerp(vm.show, wantC4 ? 1 : 0, 1 - Math.exp(-dt * 11));
     vm.kitShow = lerp(vm.kitShow, wantKit ? 1 : 0, 1 - Math.exp(-dt * 11));
@@ -6161,24 +6217,64 @@ const VXF = (() => {
     let press = 0;
 
     if (c4v) {
-      applyHolder(vm.c4.holder, RIG.c4);
+      // The bomb is held in front of you (camera space); both of the game's arms reach for it with IK:
+      // the left hand carries it from below, the right index finger types the code key by key.
+      const h = vm.c4.holder, sz = vm.c4.size;
+      h.position.fromArray(POSE.c4.pos); h.rotation.set(POSE.c4.rot[0], POSE.c4.rot[1], POSE.c4.rot[2]);
       const plantT = myPlant ? snap.plant.progress + (performance.now() - S.at) / 1000 : null;
       const need = myPlant ? snap.plant.need : 3.2;
       const slot = need / PLANT_CODE.length;
       const idx = plantT == null ? -1 : Math.min(PLANT_CODE.length - 1, Math.floor(plantT / slot));
-      const u = plantT == null ? 0 : (plantT - idx * slot) / slot;
+      const u = plantT == null ? 0 : clamp((plantT - idx * slot) / slot);
       if (idx !== vm.lastIdx) {
-        if (idx >= 0) {
-          const a = vm.c4.act[String(PLANT_CODE[idx])];
-          if (a) { a.reset(); a.timeScale = 0.30 / Math.min(0.3, slot * 0.9); a.play(); }
-          keyClick(idx);
-        }
+        if (idx >= 0) vm.keyFrom = vm.keyAt ? vm.keyAt.clone() : null;
+        vm.pressed = false;
         vm.lastIdx = idx;
       }
+      // a key goes down when the finger arrives (40 % into its slot), with its click
+      if (idx >= 0 && !vm.pressed && u >= 0.4) {
+        vm.pressed = true;
+        const a = vm.c4.act[String(PLANT_CODE[idx])];
+        if (a) { a.reset(); a.timeScale = 0.30 / Math.min(0.3, slot * 0.6); a.play(); }
+        keyClick(idx);
+      }
+      // placing: after the plant the bomb goes down to the floor in front of you
+      const placing = vm.placeAt ? clamp((performance.now() - vm.placeAt) / 420) : 0;
+      if (placing > 0) {
+        const e = placing * placing * (3 - 2 * placing);
+        h.position.y -= 0.26 * e; h.position.z -= 0.12 * e; h.rotation.x += 0.5 * e;
+      }
+      press = idx >= 0 ? Math.sin(clamp((u - 0.25) / 0.4) * Math.PI) : 0;
+      vm.root.position.y -= press * 0.004;
+      vm.root.rotation.x = -press * 0.012;
       vm.c4.mixer.update(dt);
-      press = idx >= 0 ? Math.sin(clamp(u / 0.55) * Math.PI) : 0;    // down then up inside each key slot
-      vm.root.position.y -= press * 0.006;
-      vm.root.rotation.x = -press * 0.025;
+      if (rig && rig.cs) {
+        vm.root.updateMatrixWorld(true);
+        const camPos = game.vmCamera.getWorldPosition(new T.Vector3());
+        const up = new T.Vector3(0, 1, 0).applyQuaternion(vm.c4.mount.getWorldQuaternion(new T.Quaternion()));
+        // left hand: under the left half of the bomb
+        const holdL = vm.c4.mount.localToWorld(new T.Vector3(-sz.x * 0.28, -sz.y * 0.62, sz.z * 0.18));
+        reach(rig, rig.L, rig.L.W, holdL);
+        // right hand: resting on the right edge, or a fingertip on the current key
+        let target;
+        if (idx >= 0 && vm.c4.keyNode(PLANT_CODE[idx])) {
+          const key = vm.c4.keyNode(PLANT_CODE[idx]).getWorldPosition(new T.Vector3());
+          const toCam = camPos.clone().sub(key).normalize();
+          const nrm = up.clone().lerp(toCam, 0.35).normalize();
+          const hover = key.clone().addScaledVector(nrm, 0.022);
+          const down = key.clone().addScaledVector(nrm, 0.002);
+          const from = vm.keyFrom || hover;
+          const tr = clamp(u / 0.35), arc = Math.sin(tr * Math.PI) * 0.012;
+          if (u < 0.35) target = from.clone().lerp(hover, tr * tr * (3 - 2 * tr)).addScaledVector(nrm, arc);
+          else target = hover.clone().lerp(down, press);
+          vm.keyAt = hover;
+          reach(rig, rig.R, rig.R.tip, target);
+        } else {
+          target = vm.c4.mount.localToWorld(new T.Vector3(sz.x * 0.42, -sz.y * 0.3, sz.z * 0.05));
+          reach(rig, rig.R, rig.R.W, target);
+          vm.keyAt = null; vm.keyFrom = null;
+        }
+      }
     } else vm.root.rotation.x = 0;
     if (kitv) {
       const prog = myDef ? clamp((snap.defuse.progress + (performance.now() - S.at) / 1000) / snap.defuse.need) : 0;
@@ -6197,11 +6293,6 @@ const VXF = (() => {
       } else {
         vm.root.position.x += Math.sin(t * 7) * 0.006;       // no kit: working the wires by hand
       }
-    }
-    // right index finger taps the keypad / works the cutters
-    if (rig) {
-      const f = c4v ? press : (kitv ? 0.35 + 0.25 * Math.sin(t * 9) : 0);
-      rig.idx.forEach((b, i) => { if (b) b.rotation.z += f * (i === 0 ? 0.5 : 0.35); });
     }
   }
 
@@ -6234,7 +6325,7 @@ const VXF = (() => {
       if (b.act) b.act.paused = !planted;
     });
   }
-  const planted = (pos, mine) => { world.state = "planted"; world.pos = pos; placeWorldBomb(pos, true); beep("armed"); world.nextBeep = performance.now() + 900; if (mine) planting = null; };
+  const planted = (pos, mine) => { world.state = "planted"; world.pos = pos; placeWorldBomb(pos, true); beep("armed"); world.nextBeep = performance.now() + 900; if (mine) { planting = null; vm.placeAt = performance.now(); } };
   const dropped = (pos) => { world.state = "dropped"; world.pos = pos; placeWorldBomb(pos, false); };
   const pickedUp = () => { world.state = "carried"; if (world.bomb) world.bomb.root.visible = false; };
 
