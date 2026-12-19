@@ -161,6 +161,7 @@ const VXH = (() => {
 
   P.dmRoundStart = function () {
     const m = this.dm;
+    try { VXT.roundStart(this); } catch (e) { console.error("[bots] round plan", e); }
     const fresh = m.round === 1 || m.round === m.cfg.halfRounds + 1;
     this.drops.clear();
     this.world.resetBreakables();
@@ -189,6 +190,7 @@ const VXH = (() => {
   };
 
   P.dmBotBuy = function (b, p, keep) {
+    try { return VXT.buyBot(this, b, p, keep); } catch (e) { console.error("[bots] buy", e); }
     if (keep && b.cfg) { return; }
     const t = this.teams[b.team];
     const price = (id) => this.cfgOf(id)?.price ?? 0;

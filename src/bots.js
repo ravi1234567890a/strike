@@ -26,6 +26,8 @@ const VXB = (() => {
 
   // Where should this bot be heading right now?
   function goalFor(brain) {
+    const tg = VXT.goal(brain);
+    if (tg) return tg;
     const m = brain.m, dm = m.dm, b = brain.bot;
     const site = brain.dmSite || Object.keys(dm.sites)[0];
     if (dm.bomb.state === "dropped" && b.team === "T") return { p: dm.bomb.pos, hold: false };
@@ -69,6 +71,8 @@ const VXB = (() => {
       this.stuck = 0; this.stuckNow = false;    // standing still on purpose is not being stuck (no jumping)
     };
 
+    if (m._vxTickT !== m.tick) { m._vxTickT = m.tick; try { VXT.tick(m); } catch (e) { if (!m._vxErr) { m._vxErr = 1; console.error("[bots] tactics", e); } } }
+
     if (dm.phase === "freeze" || dm.phase === "matchover") {
       this.wantUse = false;
       this.nextFire = Math.max(this.nextFire, t + 0.3);
@@ -106,6 +110,24 @@ const VXB = (() => {
         this.vxProg = { p: [...b.pos], t };
       }
     } else this.vxProg = null;
+
+    // Team tactics: hold an angle at the assigned spot, wait for a flash, or walk quietly.
+    const h = VXT.hold(this);
+    if (h && !this.target) {
+      const face = () => {
+        if (!h.watch) return;
+        const dx = h.watch[0] - b.pos[0], dz = h.watch[2] - b.pos[2], dist = Math.hypot(dx, dz);
+        if (dist < 0.5) return;
+        const pitch = Math.atan2(h.watch[1] + 1.2 - (b.pos[1] + 1.6), dist);
+        this.turnToward(Math.atan2(-dx, -dz), Math.max(-0.5, Math.min(0.5, pitch)), 260, dt);
+      };
+      if (h.wait || h.near) { this.vxProg = null; const r = standStill(() => origUpdate.call(this, dt, t)); face(); return r; }
+      if (h.walk && b.cfg) {
+        const c = b.cfg;
+        b.cfg = { ...c, stats: { ...c.stats, speed: (c.stats.speed ?? 6) * 0.55 } };     // walking: quieter, slower
+        try { return origUpdate.call(this, dt, t); } finally { b.cfg = c; }
+      }
+    }
     return origUpdate.call(this, dt, t);
   };
 
