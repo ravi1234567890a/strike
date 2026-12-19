@@ -49,6 +49,15 @@ GRAPHICS (Settings -> VIDEO)
    color grading, effects quality, plus the original resolution scale, shadows, FPS cap and motion blur.
    On a slow Chromebook: Resolution scale 70-85 %, Shadows Off, Anti-aliasing FXAA, Effects quality Low.
 
+SPEED TEST (TIMEDEMO) AND DEBUG REPORT (Settings -> DEBUG)
+   Timedemo: from the main menu open Settings -> DEBUG and press RUN next to Timedemo. A bot round plays
+   by itself for about a minute while the camera flies from T spawn through mid to A (smoke, molotov,
+   C4 blast). Don't touch the mouse or keyboard until the results appear. Then press COPY RESULTS and
+   paste them into a message. DOWNLOAD CSV saves the frame-by-frame numbers to Downloads.
+   Plug the Chromebook in first and close other tabs, so the numbers are not from a slowed-down laptop.
+   Performance overlay (toggle): live fps, frame time, draw calls, memory and a frame-time graph.
+   Debug report: press COPY when something goes wrong and paste it into a message.
+
 KNOWN APPROXIMATIONS (not measured against the real game)
    Bombsite boxes on this Mirage, bomb beep curve, grenade fuse times / smoke size and duration / fire
    damage / HE falloff / flash duration, bomb blast radius, throw speeds, buy zone = 32 m around your spawn.
