@@ -9,6 +9,10 @@ const VXM = (() => {
   const getMode = () => { try { return localStorage.getItem(KEY) === "dm" ? "dm" : "defuse"; } catch { return "defuse"; } };
   const setMode = (m) => { try { localStorage.setItem(KEY, m); } catch {} Tl.mode = m; refresh(); };
   Tl.mode = getMode();
+  const TKEY = "voxstrike.teamsize.v1";
+  const getSize = () => { try { const n = Number(localStorage.getItem(TKEY)); return n >= 1 && n <= 5 ? n : 5; } catch { return 5; } };
+  const setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} Tl.teamSize = n; refresh(); };
+  Tl.teamSize = getSize();
 
   const $ = (id) => document.getElementById(id);
   const css = `
@@ -35,6 +39,17 @@ const VXM = (() => {
     modeText.parentElement.appendChild(seg);
     for (const b of seg.children) b.onclick = () => { ye.uiClick(); setMode(b.dataset.mode); };
 
+    // Defuse: team size picker (bots fill both sides); the bot slider is for Team DM.
+    const botsRow = $("opt-bot-count") && $("opt-bot-count").closest(".match-row");
+    if (botsRow) {
+      const row = document.createElement("div");
+      row.className = "match-row"; row.id = "vx-size-row";
+      row.innerHTML = '<span>Teams</span><div class="seg" id="vx-size-seg"><button data-n="5">5 v 5</button><button data-n="3">3 v 3</button><button data-n="2">2 v 2</button><button data-n="1">1 v 1</button></div>';
+      botsRow.parentElement.insertBefore(row, botsRow);
+      for (const b of row.querySelectorAll("button")) b.onclick = () => { ye.uiClick(); setSize(Number(b.dataset.n)); };
+      botsRow.id = botsRow.id || "vx-bots-row";
+    }
+
     // Offline single player is the primary action; the online server room becomes secondary.
     const solo = document.createElement("button");
     solo.className = "m-play"; solo.id = "vx-solo"; solo.textContent = "PLAY VS BOTS";
@@ -54,6 +69,11 @@ const VXM = (() => {
     if (!built) return;
     const mode = getMode();
     for (const b of $("vx-mode-seg").children) b.classList.toggle("on", b.dataset.mode === mode);
+    const sizeRow = $("vx-size-row"), botsRow = $("opt-bot-count") && $("opt-bot-count").closest(".match-row");
+    if (sizeRow) { sizeRow.style.display = mode === "defuse" ? "" : "none"; for (const b of sizeRow.querySelectorAll("button")) b.classList.toggle("on", Number(b.dataset.n) === getSize()); }
+    if (botsRow) botsRow.style.display = mode === "defuse" ? "none" : "";
+    const mb = $("mission-bots");
+    if (mb) { const bc = ue.get("match").botCount; mb.textContent = mode === "defuse" ? `${getSize()} V ${getSize()}` : `${bc} BOT${bc === 1 ? "" : "S"}`; }
     const note = document.querySelector('[data-modal="play"] .match-note');
     if (note) note.innerHTML = mode === "defuse"
       ? "Competitive bomb defusal: 1:55 rounds, first to 13, $800 start, buy menu on <kbd>B</kbd>. T: carry the C4 to site A or B, <kbd>5</kbd> then hold fire to plant. CT: hold <kbd>E</kbd> on the bomb to defuse (kit makes it 5 s). <kbd>4</kbd> grenades."
@@ -74,6 +94,10 @@ const VXM = (() => {
     const status = $("menu-status");
     try {
       Tl.mode = getMode();
+  const TKEY = "voxstrike.teamsize.v1";
+  const getSize = () => { try { const n = Number(localStorage.getItem(TKEY)); return n >= 1 && n <= 5 ? n : 5; } catch { return 5; } };
+  const setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} Tl.teamSize = n; refresh(); };
+  Tl.teamSize = getSize();
       document.querySelector('[data-modal="play"]')?.classList.add("hidden");
       const host = new pI();
       await host.start(g.mapDef.id || "mirage");
@@ -92,5 +116,7 @@ const VXM = (() => {
   // the menu rewrites its labels whenever settings change; put ours back
   setInterval(() => { const g = window.__voxstrike; if (g && g.state === "menu") { if (!built) build(); refresh(); } }, 500);
 
-  return { startOffline, getMode, setMode };
+  window.VXM_setMode = (m) => { try { localStorage.setItem(KEY, m); } catch {} };
+  window.VXM_setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} };
+  return { startOffline, getMode, setMode, getSize, setSize };
 })();

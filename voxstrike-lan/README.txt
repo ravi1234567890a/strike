@@ -4,8 +4,8 @@ START
 1. Unzip this folder anywhere (Chromebook: Files app, right click the zip, Extract all).
 2. Open voxstrike-lan.html in Chrome.
 3. Press CHOOSE FOLDER once and pick this same folder (the one that contains "assets"). Chrome remembers it.
-4. PLAY -> pick DEFUSE or TEAM DM, your side, bots and difficulty -> PLAY VS BOTS.
-   That is single player. It needs no internet.
+4. PLAY -> pick DEFUSE or TEAM DM, your side, team size (Defuse) or bot count (Team DM), difficulty
+   -> PLAY VS BOTS. That is single player. It needs no internet.
 
 PLAY WITH FRIENDS (same Wi-Fi)
    HOST: PLAY -> LAN -> HOST. You get a 5-letter ROOM CODE. Tell your friends, then press START.
@@ -16,7 +16,12 @@ PLAY WITH FRIENDS (same Wi-Fi)
    your computers. No internet? Click "No internet? Use manual codes" (copy and paste, works offline).
    School or guest Wi-Fi often blocks computers from talking to each other: try a phone hotspot.
 
-DEFUSE MODE (default)
+MODES
+   DEFUSE (default): competitive bomb defusal, 5 v 5 (bots fill both teams; 3v3 / 2v2 / 1v1 in the PLAY box
+   or in the host's pause menu). TEAM DM: the game's original mode, instant respawns and $16,000 that
+   never runs out. The host can switch modes from the pause menu at any time.
+
+DEFUSE RULES
    Freeze time 20 s, round 1:55, bomb timer 40 s, plant 3.2 s, defuse 10 s (5 s with a kit),
    12-round halves (teams swap, money resets), first to 13 wins. $800 start, max $16,000.
    Round win $3,250 (time / elimination) or $3,500 (bomb / defuse), loss bonus $1,400 rising $500 per loss
@@ -36,12 +41,20 @@ CONTROLS
 
 GRENADES
    Flashbang $200 (x2), HE $300, Smoke $300, Decoy $50, Molotov $400 (T) / Incendiary $500 (CT); 4 max.
+   Like CS: a smoke that lands on a fire puts it out, a molotov thrown into a smoke fizzles,
+   an HE blows a short-lived hole in a smoke, flashes blind bots too, bots cannot see through smoke.
+
+GRAPHICS (Settings -> VIDEO)
+   Anti-aliasing (MSAA 4x / FXAA / both), anisotropic filtering (up to 16x), sharpening, bloom,
+   color grading, effects quality, plus the original resolution scale, shadows, FPS cap and motion blur.
+   On a slow Chromebook: Resolution scale 70-85 %, Shadows Off, Anti-aliasing FXAA, Effects quality Low.
 
 KNOWN APPROXIMATIONS (not measured against the real game)
    Bombsite boxes on this Mirage, bomb beep curve, grenade fuse times / smoke size and duration / fire
    damage / HE falloff / flash duration, bomb blast radius, throw speeds, buy zone = 32 m around your spawn.
    The C4 / defuse kit / grenade models are the ones supplied with the project; bomb and grenade sounds are
-   synthesized in the browser. The plant / defuse / throw arms are the game's own arms using the pistol and
+   synthesized in the browser. Explosion, smoke and fire sprites: Kenney Particle Pack (CC0, kenney.nl),
+   see assets/textures/fx/LICENSE-kenney-particle-pack.txt. The plant / defuse / throw arms are the game's own arms using the pistol and
    knife animation sets.
 
 Weapon models, sounds and map art in this folder appear to come from Counter-Strike and other games:

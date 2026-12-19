@@ -4554,6 +4554,209 @@ class DefuseMatch {
 return { CS, KILL_REWARD, GRENADES, MIRAGE_SITES, siteAt, DefuseMatch };
 })();
 
+/* ---- gfx.js ---- */
+/* VoxStrike: optional graphics settings (Settings > VIDEO).
+ *   Anti-aliasing      MSAA 4x (the original renderer) | FXAA | MSAA 4x + FXAA
+ *   Anisotropic filter 1x..16x (capped by the GPU)
+ *   Sharpening         contrast-adaptive sharpen, 0..100 %
+ *   Bloom              soft glow on bright things (sun, fire, explosions)
+ *   Color grading      a little contrast / saturation / vignette
+ *   Effects quality    particle counts for smoke / fire / explosions (read by the grenade code)
+ * FXAA, sharpen, bloom and grading share ONE extra full-screen pass, used only when any of
+ * them is on (and not while the original motion-blur option, which has its own FXAA, is on).
+ */
+const VXGFX = (() => {
+  const T = Sb;
+  const DEF = { aa: "msaa", aniso: 8, sharpen: 0.3, bloom: false, grade: false, fxq: "high" };
+  // the settings store drops keys it does not know, so teach it ours and re-read them
+  Object.assign(ru.video, DEF);
+  try {
+    const raw = JSON.parse(localStorage.getItem(np) || "null");
+    const v = (raw && raw.video) || {};
+    for (const k of Object.keys(DEF)) ue.data.video[k] = typeof v[k] === typeof DEF[k] ? v[k] : DEF[k];
+  } catch { for (const k of Object.keys(DEF)) if (ue.data.video[k] === undefined) ue.data.video[k] = DEF[k]; }
+  const V = () => ue.get("video");
+
+  const pct = (r) => Math.round(r * 100) + "%";
+  const rows = [
+    ["aa", "Anti-aliasing", "select", { options: [["msaa", "MSAA 4x"], ["fxaa", "FXAA"], ["both", "MSAA 4x + FXAA"]], desc: "FXAA smooths edges MSAA misses (foliage, fences, scopes); FXAA alone is the lightest on a Chromebook." }],
+    ["aniso", "Anisotropic filtering", "select", { options: [[1, "Off"], [2, "2x"], [4, "4x"], [8, "8x"], [16, "16x"]], desc: "Sharper floors and walls at shallow angles." }],
+    ["sharpen", "Sharpening", "range", { min: 0, max: 1, step: 0.05, fmt: pct, desc: "Used with FXAA, bloom or color grading." }],
+    ["bloom", "Bloom", "toggle", { desc: "Glow around bright light, fire and explosions." }],
+    ["grade", "Color grading", "toggle", { desc: "Slightly punchier contrast and color, light vignette." }],
+    ["fxq", "Effects quality", "select", { options: [["low", "Low"], ["high", "High"]], desc: "Smoke, fire and explosion particle counts." }],
+  ];
+  const at = ZS.video.findIndex((r) => r[0] === "motionBlur");
+  ZS.video.splice(at < 0 ? ZS.video.length : at, 0, ...rows);
+
+  // ------------------------------------------------------------ anisotropy
+  let maxAniso = 16;
+  const MAP_KEYS = ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap", "emissiveMap", "bumpMap", "alphaMap", "specularMap"];
+  function applyAniso(game, all) {
+    const n = Math.max(1, Math.min(maxAniso, Number(V().aniso) || 1));
+    T.Texture.DEFAULT_ANISOTROPY = n;
+    if (!all || !game) return;
+    const seen = new Set();
+    for (const sc of [game.scene, game.vmScene]) sc && sc.traverse((o) => {
+      if (!o.material) return;
+      for (const m of [].concat(o.material)) for (const k of MAP_KEYS) {
+        const t = m[k];
+        if (t && t.isTexture && !seen.has(t) && t.anisotropy !== n) { seen.add(t); t.anisotropy = n; t.needsUpdate = true; }
+      }
+    });
+  }
+
+  // ------------------------------------------------------------ post pass
+  const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadGeo = new T.PlaneGeometry(2, 2);
+  const VS = "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
+  const SRGB = `
+    vec3 enc(vec3 c){ c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0/2.4)) - 0.055, step(0.0031308, c)); }`;
+  const brightMat = new T.ShaderMaterial({
+    uniforms: { tSrc: { value: null }, texel: { value: new T.Vector2() } },
+    vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D tSrc; uniform vec2 texel; varying vec2 vUv;
+      void main(){ vec3 c = vec3(0.0);
+        c += texture2D(tSrc, vUv + texel * vec2(-1.0,-1.0)).rgb; c += texture2D(tSrc, vUv + texel * vec2(1.0,-1.0)).rgb;
+        c += texture2D(tSrc, vUv + texel * vec2(-1.0, 1.0)).rgb; c += texture2D(tSrc, vUv + texel * vec2(1.0, 1.0)).rgb;
+        c *= 0.25; float l = max(c.r, max(c.g, c.b));
+        gl_FragColor = vec4(c * smoothstep(0.93, 1.6, l), 1.0); }`,
+  });
+  const blurMat = new T.ShaderMaterial({
+    uniforms: { tSrc: { value: null }, dir: { value: new T.Vector2() } },
+    vertexShader: VS, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D tSrc; uniform vec2 dir; varying vec2 vUv;
+      void main(){ vec3 c = texture2D(tSrc, vUv).rgb * 0.227027;
+        c += (texture2D(tSrc, vUv + dir * 1.3846).rgb + texture2D(tSrc, vUv - dir * 1.3846).rgb) * 0.316216;
+        c += (texture2D(tSrc, vUv + dir * 3.2308).rgb + texture2D(tSrc, vUv - dir * 3.2308).rgb) * 0.070270;
+        gl_FragColor = vec4(c, 1.0); }`,
+  });
+  const finalMat = new T.ShaderMaterial({
+    uniforms: { tSrc: { value: null }, tBloom: { value: null }, rcp: { value: new T.Vector2() },
+      useFxaa: { value: 0 }, sharp: { value: 0 }, bloomK: { value: 0 }, grade: { value: 0 } },
+    vertexShader: VS, depthTest: false, depthWrite: false, toneMapped: false,
+    fragmentShader: `uniform sampler2D tSrc; uniform sampler2D tBloom; uniform vec2 rcp;
+      uniform float useFxaa; uniform float sharp; uniform float bloomK; uniform float grade; varying vec2 vUv;
+      ${SRGB}
+      vec3 F(vec2 uv){ vec3 c = texture2D(tSrc, uv).rgb; if (bloomK > 0.0) c += texture2D(tBloom, uv).rgb * bloomK; return enc(c); }
+      float L(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+      vec3 fxaa(vec2 uv){                       // FXAA (Lottes), PC "lite" variant
+        vec3 nw = F(uv + vec2(-1.0,-1.0) * rcp), ne = F(uv + vec2(1.0,-1.0) * rcp);
+        vec3 sw = F(uv + vec2(-1.0, 1.0) * rcp), se = F(uv + vec2(1.0, 1.0) * rcp), m = F(uv);
+        float lnw = L(nw), lne = L(ne), lsw = L(sw), lse = L(se), lm = L(m);
+        float lmin = min(lm, min(min(lnw, lne), min(lsw, lse))), lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+        if (lmax - lmin < max(0.0312, lmax * 0.125)) return m;
+        vec2 d = vec2(-((lnw + lne) - (lsw + lse)), ((lnw + lsw) - (lne + lse)));
+        float red = max((lnw + lne + lsw + lse) * 0.03125, 1.0 / 128.0);
+        float rmin = 1.0 / (min(abs(d.x), abs(d.y)) + red);
+        d = clamp(d * rmin, vec2(-8.0), vec2(8.0)) * rcp;
+        vec3 a = 0.5 * (F(uv + d * (1.0/3.0 - 0.5)) + F(uv + d * (2.0/3.0 - 0.5)));
+        vec3 b = a * 0.5 + 0.25 * (F(uv + d * -0.5) + F(uv + d * 0.5));
+        float lb = L(b);
+        return (lb < lmin || lb > lmax) ? a : b;
+      }
+      void main(){
+        vec3 c = useFxaa > 0.5 ? fxaa(vUv) : F(vUv);
+        if (sharp > 0.0) {                      // contrast-adaptive sharpen
+          vec3 n = F(vUv + vec2(0.0, -rcp.y)), s = F(vUv + vec2(0.0, rcp.y));
+          vec3 e = F(vUv + vec2(rcp.x, 0.0)), w = F(vUv + vec2(-rcp.x, 0.0));
+          vec3 mn = min(c, min(min(n, s), min(e, w))), mx = max(c, max(max(n, s), max(e, w)));
+          vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));
+          vec3 k = -amp * mix(0.125, 0.2, sharp) * sharp;
+          c = clamp((c + (n + s + e + w) * k) / (1.0 + 4.0 * k), 0.0, 1.0);
+        }
+        if (grade > 0.5) {
+          float l = L(c);
+          c = mix(vec3(l), c, 1.12);                                   // saturation
+          c = clamp((c - 0.5) * 1.08 + 0.5 + 0.01, 0.0, 1.0);          // contrast
+          vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.55;             // vignette
+        }
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  });
+  const quad = new T.Mesh(quadGeo, finalMat);
+  quad.frustumCulled = false;
+  const quadScene = new T.Scene(); quadScene.add(quad);
+
+  let rtMain = null, rtA = null, rtB = null, rtSamples = -1;
+  const size = new T.Vector2();
+  function ensureTargets(r, samples, w, h) {
+    if (rtMain && rtMain.width === w && rtMain.height === h && rtSamples === samples) return;
+    rtMain && rtMain.dispose(); rtA && rtA.dispose(); rtB && rtB.dispose();
+    const o = { type: T.HalfFloatType, minFilter: T.LinearFilter, magFilter: T.LinearFilter, depthBuffer: true, stencilBuffer: false };
+    rtMain = new T.WebGLRenderTarget(w, h, { ...o, samples });
+    const bw = Math.max(1, w >> 2), bh = Math.max(1, h >> 2);
+    rtA = new T.WebGLRenderTarget(bw, bh, { ...o, depthBuffer: false });
+    rtB = new T.WebGLRenderTarget(bw, bh, { ...o, depthBuffer: false });
+    rtSamples = samples;
+  }
+  const pass = (r, mat, target) => { quad.material = mat; r.setRenderTarget(target); r.render(quadScene, quadCam); };
+
+  let failed = false;
+  const wanted = (v) => v.aa === "fxaa" || v.aa === "both" || v.bloom || v.grade;
+  const render = EI.prototype.renderWorld;
+  EI.prototype.renderWorld = function (e) {
+    const v = V();
+    if (failed || this.mblur || !wanted(v)) return render.call(this, e);
+    const r = this.renderer;
+    try {
+      r.getDrawingBufferSize(size);
+      const caps = r.capabilities;
+      const samples = v.aa === "both" && caps.isWebGL2 ? Math.min(4, caps.maxSamples || 4) : 0;
+      ensureTargets(r, samples, size.x, size.y);
+      const prevTarget = r.getRenderTarget(), prevAuto = r.autoClear;
+      r.setRenderTarget(rtMain);
+      render.call(this, e);
+      r.autoClear = false;
+      if (v.bloom) {
+        brightMat.uniforms.tSrc.value = rtMain.texture; brightMat.uniforms.texel.value.set(1 / size.x, 1 / size.y);
+        pass(r, brightMat, rtA);
+        for (let i = 0; i < 2; i++) {
+          blurMat.uniforms.tSrc.value = rtA.texture; blurMat.uniforms.dir.value.set((1 + i) / rtA.width, 0); pass(r, blurMat, rtB);
+          blurMat.uniforms.tSrc.value = rtB.texture; blurMat.uniforms.dir.value.set(0, (1 + i) / rtA.height); pass(r, blurMat, rtA);
+        }
+      }
+      const u = finalMat.uniforms;
+      u.tSrc.value = rtMain.texture; u.tBloom.value = rtA.texture;
+      u.rcp.value.set(1 / size.x, 1 / size.y);
+      u.useFxaa.value = v.aa === "fxaa" || v.aa === "both" ? 1 : 0;
+      u.sharp.value = Number(v.sharpen) || 0;
+      u.bloomK.value = v.bloom ? 0.6 : 0;
+      u.grade.value = v.grade ? 1 : 0;
+      pass(r, finalMat, prevTarget);
+      r.autoClear = prevAuto;
+    } catch (err) {
+      failed = true;                       // never leave the player with a black screen
+      console.warn("[gfx] post-processing disabled:", err);
+      r.setRenderTarget(null);
+      return render.call(this, e);
+    }
+  };
+
+  // ------------------------------------------------------------ wiring
+  let game = null;
+  const bindUI = EI.prototype.bindUI;
+  EI.prototype.bindUI = function () {
+    const out = bindUI.call(this);
+    game = this;
+    try { maxAniso = this.renderer.capabilities.getMaxAnisotropy() || 1; } catch {}
+    applyAniso(this, true);
+    return out;
+  };
+  ue.onChange((sec, key) => {
+    if (sec !== "video") return;
+    if (key === "aniso" || key == null) applyAniso(game, true);
+  });
+  // textures that arrive with a newly loaded map, weapon or player model
+  let lastMap = null;
+  setInterval(() => { if (game && game.map && game.map !== lastMap) { lastMap = game.map; applyAniso(game, true); } }, 2000);
+  applyAniso(null, false);
+
+  const api = { DEF, quality: () => V().fxq || "high", get failed() { return failed; }, set: (k, v) => ue.set("video", k, v) };
+  window.__vxgfx = api; window.__vxgfxSet = api.set;     // test hooks
+  return api;
+})();
+
 /* ---- host.js ---- */
 /* VoxStrike Defuse: host side (runs inside the room core, i.e. on whichever
  * machine is hosting the LAN room).  Everything here patches the existing
@@ -4574,6 +4777,7 @@ const VXH = (() => {
   const PRICE = { vest: 650, vesthelm: 1000, helmOnly: 350, kit: RULES.kitPrice };
 
   Tl.mode = "defuse";
+  Tl.teamSize = 5;                                  // Defuse fills both teams with bots to N v N
 
   const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const killClass = (cfg) => {
@@ -4589,14 +4793,25 @@ const VXH = (() => {
   const P = PI.prototype;
   const orig = {};
   for (const k of ["step", "runCmd", "respawn", "applyDamage", "receive", "setRules", "removeHuman",
-                   "resetMatch", "setTeam", "broadcastRoster", "addHuman", "findTarget", "splash"]) orig[k] = P[k];
+                   "resetMatch", "setTeam", "broadcastRoster", "addHuman", "findTarget", "splash", "syncBots"]) orig[k] = P[k];
 
   P.dmOn = function () { return !!this.dm; };
+
+  // Defuse: bots fill both sides up to teamSize v teamSize (5v5 like CS); TDM keeps the bot slider.
+  P.syncBots = function () {
+    if (this.rules.mode !== "defuse") return orig.syncBots.call(this);
+    const n = Math.max(1, Math.min(5, this.rules.teamSize || 5));
+    const keep = this.rules.botCount;
+    this.rules.botCount = Math.max(0, 2 * n - this.humans.size);
+    try { orig.syncBots.call(this); } finally { this.rules.botCount = keep; }
+  };
 
   P.setRules = function (e) {
     const prev = this.rules.mode || "defuse";
     const mode = e && (e.mode === "dm" || e.mode === "defuse") ? e.mode : prev;
-    this.rules = { ...D0(e, this.rules), mode };
+    const ts = Number(e && e.teamSize);
+    const teamSize = Number.isFinite(ts) && ts >= 1 && ts <= 5 ? Math.round(ts) : (this.rules.teamSize || 5);
+    this.rules = { ...D0(e, this.rules), mode, teamSize };
     this.syncBots();
     this.io.broadcast({ t: "rules", rules: this.rules });
     if (mode !== prev) this.dmModeChanged();
@@ -4664,6 +4879,7 @@ const VXH = (() => {
     const m = new DefuseMatch({ sites: MIRAGE_SITES });
     this.dm = m;
     this.dmEvents = [];
+    this.dmHist = [];
     this.dmNext = 0;
     this.dmSyncPlayers();
     m.startRound();
@@ -4725,10 +4941,11 @@ const VXH = (() => {
   P.dmPickBotSites = function () {
     const m = this.dm, names = Object.keys(m.sites);
     const siteT = names[Math.random() * names.length | 0];
-    const siteCT = Math.random() < 0.5 ? siteT : names[Math.random() * names.length | 0];
-    for (const b of this.bots) {
-      b.brain.dmSite = b.team === "T" ? (Math.random() < 0.8 ? siteT : names[Math.random() * names.length | 0]) : siteCT;
-    }
+    // CTs split between the sites like a real CT setup (alternating, random start); Ts mostly stack one site.
+    const cts = this.bots.filter((b) => b.team === "CT").sort(() => Math.random() - 0.5);
+    const first = Math.random() * names.length | 0;
+    cts.forEach((b, i) => { b.brain.dmSite = names[(first + i) % names.length]; });
+    for (const b of this.bots) if (b.team === "T") b.brain.dmSite = Math.random() < 0.8 ? siteT : names[Math.random() * names.length | 0];
   };
 
   P.dmBotBuy = function (b, p, keep) {
@@ -4799,7 +5016,13 @@ const VXH = (() => {
   };
 
   P.dmBroadcast = function (ev = []) {
-    this.io.broadcast({ t: "dm", s: this.dm.snapshot(), ev, dead: undefined });
+    // scoreboard extras: money / kit / bomb per entity, and the round history strip
+    const pl = {};
+    for (const e of this.entities) {
+      const p = this.dm.players.get(e.id);
+      if (p) pl[e.eid] = [p.money, p.hasKit ? 1 : 0, this.dm.bomb.carrier === e.id ? 1 : 0];
+    }
+    this.io.broadcast({ t: "dm", s: this.dm.snapshot(), ev, pl, hist: this.dmHist || [] });
   };
 
   P.dmSendMe = function (h) {
@@ -4833,6 +5056,7 @@ const VXH = (() => {
           this.broadcastRoster();
           break;
         case "round_end":
+          (this.dmHist = this.dmHist || []).push([ev.winner, ev.reason]);
           if (ev.reason === "bomb") this.dmExplode();
           for (const h of this.humans.values()) this.dmSendMe(h);
           break;
@@ -5023,6 +5247,13 @@ const VXB = (() => {
     const m = this.m, dm = m.dm;
     if (!dm) return origUpdate.call(this, dt, t);
     const b = this.bot, ms = b.ms;
+    // One stuck episode (closed boards, a ledge, a crowd) should be enough to try another route: the
+    // original penalty (cost x8) needs several 0.9 s stalls, which loses a retake. Make it x512.
+    if (m.nav && !m.nav._vxPen) {
+      const pen = m.nav.penalize.bind(m.nav);
+      m.nav.penalize = (a, c) => { pen(a, c); pen(a, c); pen(a, c); };
+      m.nav._vxPen = true;
+    }
     const standStill = (fn) => {
       const x = ms.pos[0], z = ms.pos[2];
       fn();
@@ -5049,7 +5280,24 @@ const VXB = (() => {
     }
     // A defuser that is already mid-defuse stays on it unless shot at.
     this.wantUse = use;
-    if (use) return standStill(() => origUpdate.call(this, dt, t));
+    if (use) { this.vxProg = null; return standStill(() => origUpdate.call(this, dt, t)); }
+
+    // No progress for 2.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
+    // block the edges into the node it cannot reach and plan another route.
+    if (!this.target && this.path && this.pathIdx < this.path.length) {
+      const pr = this.vxProg;
+      if (!pr || d2(b.pos, pr.p) > 1.5) this.vxProg = { p: [...b.pos], t };
+      else if (t - pr.t > 2.5) {
+        const nav = m.nav, next = this.path[this.pathIdx];
+        const nn = nav.nodes.find((n) => n.p === next) || nav.nearest(next);
+        for (const n of nav.nodes) {
+          if (d2(n.p, b.pos) > 6) continue;
+          for (const e of n.edges) if (e.to === nn.i) e.cost *= 1000;
+        }
+        this.pickGoal();
+        this.vxProg = { p: [...b.pos], t };
+      }
+    } else this.vxProg = null;
     return origUpdate.call(this, dt, t);
   };
 
@@ -5365,7 +5613,13 @@ const VXF = (() => {
   // ----------------------------------------------------------- misc hooks
   function roundEnd(reason) {
     defuseInfo = null; planting = null;
-    if (reason === "bomb") boomSound(true);
+    if (reason === "bomb") {
+      boomSound(true);
+      const bp = (S && S.snap && S.snap.bomb && S.snap.bomb.pos) || world.pos;
+      if (game && bp) VXP.c4Blast(game, bp);
+      if (world.bomb) world.bomb.root.visible = false;
+      world.state = "exploded";
+    }
     if (reason === "defuse") beep("defdone");
   }
   function reset() {
@@ -5391,7 +5645,7 @@ const VXF = (() => {
 
   const api = {
     frame, reset, sync, beep, plantStart, planted, dropped, pickedUp, defuseStart, defuseStop, defusing, roundEnd,
-    equipC4, cycleNade, hideNade, hideVm, flashed, nadeNew: (m) => nades.nadeNew?.(m), nadeBoom: (m) => nades.nadeBoom?.(m),
+    equipC4, cycleNade, hideNade, hideVm, flashed, nades, nadeNew: (m) => nades.nadeNew?.(m), nadeBoom: (m) => nades.nadeBoom?.(m),
     _internals: { RIG, vm, world, T, tone, noise, boomSound, loadGLB, normalised, loadOnce, unscaledHolder, buildRig, applyHolder, POSE, nades, ac, get S() { return S; }, get game() { return game; }, keyClick },
   };
   window.__vxf = api._internals;
@@ -5466,7 +5720,7 @@ const VXG = (() => {
 
   P.dmSmoked = function (a, b) {
     for (const s of this.smokes) {
-      if (this.time > s.until) continue;
+      if (this.time > s.until || this.time < (s.clearUntil || 0)) continue;
       const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L2 = dot(ab, ab);
       if (L2 < 1e-6) continue;
       let u = ((s.pos[0] - a[0]) * ab[0] + (s.pos[1] - a[1]) * ab[1] + (s.pos[2] - a[2]) * ab[2]) / L2;
@@ -5510,9 +5764,18 @@ const VXG = (() => {
     this.smokes = this.smokes.filter((s) => now <= s.until);
   };
 
+  const inSmoke = (room, p) => room.smokes.some((s) => room.time <= s.until && Math.hypot(p[0] - s.pos[0], p[2] - s.pos[2]) < s.r && p[1] - s.pos[1] < 3.2 && p[1] - s.pos[1] > -1.5);
+
   P.dmDetonate = function (n) {
     const owner = this.entities.find((e) => e.id === n.owner);
     const pos = [...n.pos];
+    if ((n.type === "molotov" || n.type === "incendiary") && inSmoke(this, pos)) {      // CS: fizzles in smoke
+      this.io.broadcast({ t: "nadeBoom", id: n.id, type: n.type, p: pos, fizzle: 1 });
+      return;
+    }
+    if (n.type === "he") {                    // CS2: an HE briefly blows a hole in smoke
+      for (const s of this.smokes) if (Math.hypot(pos[0] - s.pos[0], pos[2] - s.pos[2]) < s.r + 1.5) s.clearUntil = this.time + 1.2;
+    }
     this.io.broadcast({ t: "nadeBoom", id: n.id, type: n.type, p: pos });
     switch (n.type) {
       case "he": {
@@ -5545,9 +5808,18 @@ const VXG = (() => {
         }
         break;
       }
-      case "smoke": this.smokes.push({ pos, r: SMOKE.r, until: this.time + SMOKE.life }); break;
+      case "smoke": {
+        this.smokes.push({ pos, r: SMOKE.r, until: this.time + SMOKE.life, clearUntil: 0 });
+        // CS: a smoke that blooms over a fire puts it out
+        const out = this.fires.filter((f) => Math.hypot(f.pos[0] - pos[0], f.pos[2] - pos[2]) < SMOKE.r + f.r * 0.6 && Math.abs(f.pos[1] - pos[1]) < 3);
+        if (out.length) {
+          this.fires = this.fires.filter((f) => !out.includes(f));
+          this.io.broadcast({ t: "fireOut", ids: out.map((f) => f.id), p: pos });
+        }
+        break;
+      }
       case "molotov": case "incendiary":
-        this.fires.push({ pos, r: FIRE.r, until: this.time + FIRE.life, nextTick: this.time, owner: n.owner, type: n.type }); break;
+        this.fires.push({ id: n.id, pos, r: FIRE.r, until: this.time + FIRE.life, nextTick: this.time, owner: n.owner, type: n.type }); break;
       default: break;
     }
   };
@@ -5560,6 +5832,339 @@ const VXG = (() => {
   };
 
   return { stepNade, SPEED, SMOKE, FIRE, FUSE };
+})();
+
+/* ---- fx-particles.js ---- */
+/* VoxStrike: sprite particle effects for grenades and the C4.
+ * Textures: Kenney Particle Pack (CC0) in assets/textures/fx, tinted per effect.
+ *   heBlast   fireball + flash + debris + sparks + shockwave + dark smoke + scorch mark
+ *   c4Blast   the same, much bigger, with a rising smoke column that lingers
+ *   smoke     CS2-like smoke volume (fast bloom, slow churn, holes punched by HE)
+ *   fire      molotov / incendiary ground fire that smoke can put out (steam puff)
+ *   flashPop  flashbang burst
+ * Particle counts follow Settings > VIDEO > Effects quality.
+ */
+const VXP = (() => {
+  const T = Sb;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const pick = (a) => a[(Math.random() * a.length) | 0];
+  const hi = () => (window.VXGFX ? VXGFX.quality() : "high") !== "low";
+  const N = (n) => Math.max(1, Math.round(hi() ? n : n * 0.5));
+
+  // ------------------------------------------------------------- textures
+  const cache = new Map();
+  // fetch() goes through the game's asset layer (local folder or web), images then decode off-thread
+  function tex(name) {
+    if (!cache.has(name)) {
+      const t = new T.Texture();
+      t.colorSpace = T.SRGBColorSpace;
+      fetch(En(`/assets/textures/fx/${name}.png`))
+        .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.blob(); })
+        .then((b) => createImageBitmap(b, { imageOrientation: "flipY", premultiplyAlpha: "none" }))
+        .then((img) => { t.image = img; t.flipY = false; t.needsUpdate = true; })
+        .catch((e) => { console.warn("[fx] texture", name, e.message); cache.delete(name); });
+      cache.set(name, t);
+    }
+    return cache.get(name);
+  }
+  const SMOKES = ["smoke_01", "smoke_02", "smoke_04", "smoke_05", "smoke_07", "smoke_08"];
+  const preload = () => ["fire_01", "fire_02", "flame_05", "flame_06", "flame_01", "scorch_01", "scorch_02", "scorch_03", "dirt_01", "dirt_03", "circle_05", "light_03", "flare_01", ...SMOKES].forEach(tex);
+
+  // ------------------------------------------------------------- particles
+  let scene = null;
+  const owned = new Set();
+  const own = (o) => { scene.add(o); owned.add(o); };
+  const unown = (o) => { if (o.parent) o.parent.remove(o); owned.delete(o); };
+  const live = [];                        // { s, ...state, upd(p, dt) -> bool }
+  const groups = [];                      // long-lived effects with their own update
+  function sprite(name, { add = false, color = 0xffffff, opacity = 1 } = {}) {
+    const m = new T.SpriteMaterial({ map: tex(name), color, transparent: true, opacity, depthWrite: false,
+      blending: add ? T.AdditiveBlending : T.NormalBlending, fog: true });
+    const s = new T.Sprite(m);
+    return s;
+  }
+  function decal(name, pos, size, { color = 0x000000, opacity = 0.6, add = false, life = 20, y = 0.03 } = {}) {
+    const m = new T.MeshBasicMaterial({ map: tex(name), color, transparent: true, opacity, depthWrite: false,
+      blending: add ? T.AdditiveBlending : T.NormalBlending, polygonOffset: true, polygonOffsetFactor: -2 });
+    const mesh = new T.Mesh(new T.PlaneGeometry(1, 1), m);
+    mesh.rotation.x = -Math.PI / 2; mesh.rotation.z = Math.random() * 6.28;
+    mesh.position.set(pos[0], pos[1] + y, pos[2]); mesh.scale.set(size, size, 1);
+    own(mesh);
+    return mesh;
+  }
+  /* spawn a free particle: v = velocity, g = gravity, grow = [s0, s1, time], fade = [in, hold, out] */
+  function emit(name, pos, o = {}) {
+    if (!scene) return null;
+    const s = sprite(name, o);
+    s.position.set(pos[0], pos[1], pos[2]);
+    s.material.rotation = o.rot ?? Math.random() * 6.28;
+    const p = { s, age: 0, life: o.life ?? 1, v: o.v ? [...o.v] : [0, 0, 0], g: o.g ?? 0, drag: o.drag ?? 0,
+      s0: o.s0 ?? 1, s1: o.s1 ?? 1, grow: o.grow ?? (o.life ?? 1), op: o.opacity ?? 1, fin: o.fin ?? 0.02,
+      fout: o.fout ?? 0.5, spin: o.spin ?? rnd(-0.6, 0.6), delay: o.delay ?? 0, ease: o.ease ?? 3, stretch: o.stretch ?? 1 };
+    s.visible = p.delay <= 0;
+    s.scale.setScalar(p.s0);
+    own(s);
+    live.push(p);
+    return p;
+  }
+  function stepParticle(p, dt) {
+    if (p.delay > 0) { p.delay -= dt; if (p.delay > 0) return true; p.s.visible = true; }
+    p.age += dt;
+    const k = 1 - Math.exp(-p.drag * dt);
+    p.v[0] -= p.v[0] * k; p.v[1] -= p.v[1] * k; p.v[2] -= p.v[2] * k;
+    p.v[1] -= p.g * dt;
+    p.s.position.x += p.v[0] * dt; p.s.position.y += p.v[1] * dt; p.s.position.z += p.v[2] * dt;
+    const gt = clamp(p.age / p.grow), e = 1 - Math.pow(1 - gt, p.ease);
+    const sc = p.s0 + (p.s1 - p.s0) * e;
+    p.s.scale.set(sc, sc * p.stretch, 1);
+    p.s.material.rotation += p.spin * dt;
+    const a = p.age < p.fin ? p.age / p.fin : p.age > p.life - p.fout ? (p.life - p.age) / p.fout : 1;
+    p.s.material.opacity = p.op * clamp(a);
+    if (p.age >= p.life) { unown(p.s); p.s.material.dispose(); return false; }
+    return true;
+  }
+  function light(pos, color, intensity, dist, life) {
+    if (!scene) return;
+    const l = new T.PointLight(color, intensity, dist, 2);
+    l.position.set(pos[0], pos[1] + 0.5, pos[2]); own(l);
+    let age = 0;
+    groups.push({ update(dt) { age += dt; l.intensity = intensity * Math.pow(clamp(1 - age / life), 2); if (age >= life) { unown(l); return false; } return true; } });
+  }
+  function fadeDecal(mesh, life, op) {
+    let age = 0;
+    groups.push({ update(dt) { age += dt; mesh.material.opacity = op * clamp((life - age) / 3); if (age >= life) { unown(mesh); mesh.material.dispose(); mesh.geometry.dispose(); return false; } return true; } });
+  }
+  function shockwave(pos, radius, life) {
+    const m = decal("light_03", pos, 0.5, { color: 0xffd9a0, opacity: 0.55, add: true, y: 0.15 });
+    let age = 0;
+    groups.push({ update(dt) { age += dt; const k = clamp(age / life); const s = 0.5 + radius * 2 * (1 - Math.pow(1 - k, 2)); m.scale.set(s, s, 1); m.material.opacity = 0.55 * (1 - k);
+      if (age >= life) { unown(m); m.material.dispose(); m.geometry.dispose(); return false; } return true; } });
+  }
+  function groundBelow(game, p, max = 4) {
+    try { const h = game.map.world.raycast([p[0], p[1] + 0.3, p[2]], [0, -1, 0], max, { bullet: false }); if (h) return [p[0], p[1] + 0.3 - h.t, p[2]]; } catch {}
+    return null;
+  }
+
+  // ------------------------------------------------------------- effects
+  const smokes = [];                      // live smoke clouds (for HE holes / extinguish visuals)
+  const fires = new Map();                // id -> fire effect
+
+  function blast(game, p, big) {
+    scene = game.scene;
+    const K = big ? 3.2 : 1;
+    const c = [p[0], p[1] + 0.25 * K, p[2]];
+    // flash
+    emit("scorch_02", c, { add: true, color: 0xfff2d8, s0: 0.6 * K, s1: 7 * K, grow: 0.12, life: 0.28, fout: 0.2, opacity: 1 });
+    emit("circle_05", c, { add: true, color: 0xffc070, s0: 2 * K, s1: 12 * K, grow: 0.2, life: 0.45, fout: 0.35, opacity: 0.8 });
+    // fireball
+    for (let i = 0; i < N(big ? 22 : 10); i++) {
+      const d = [rnd(-1, 1), rnd(0, 1.2), rnd(-1, 1)];
+      emit(pick(["fire_01", "fire_02", "scorch_03"]), [c[0] + d[0] * 0.5 * K, c[1] + d[1] * 0.4 * K, c[2] + d[2] * 0.5 * K], {
+        add: true, color: pick([0xffb050, 0xff8a2a, 0xffd27a]), s0: 0.8 * K, s1: rnd(2.6, 3.8) * K, grow: rnd(0.25, 0.45),
+        life: rnd(0.45, 0.75) * (big ? 1.6 : 1), fout: 0.35, v: [d[0] * 2.5 * K, (1 + d[1] * 2) * K, d[2] * 2.5 * K], drag: 3, delay: big ? rnd(0, 0.25) : rnd(0, 0.05) });
+    }
+    // smoke that follows the fireball
+    for (let i = 0; i < N(big ? 26 : 10); i++) {
+      const d = [rnd(-1, 1), rnd(0, 1), rnd(-1, 1)];
+      const sh = rnd(0.16, 0.3);
+      emit(pick(SMOKES), [c[0] + d[0] * 0.8 * K, c[1] + d[1] * 0.6 * K, c[2] + d[2] * 0.8 * K], {
+        color: new T.Color(sh, sh * 0.96, sh * 0.92), s0: 1.2 * K, s1: rnd(3.5, 5.5) * K, grow: rnd(2, 3.5) * (big ? 1.6 : 1),
+        life: rnd(3, 4.5) * (big ? 1.8 : 1), fin: 0.25, fout: 1.6, opacity: rnd(0.55, 0.8),
+        v: [d[0] * 1.6 * K, (0.6 + d[1]) * (big ? 2.2 : 0.9), d[2] * 1.6 * K], drag: 1.2, delay: rnd(0.08, 0.3) });
+    }
+    if (big) for (let i = 0; i < N(14); i++) {   // rising column
+      const sh = rnd(0.12, 0.24);
+      emit(pick(SMOKES), [c[0] + rnd(-1, 1), c[1] + rnd(0, 2), c[2] + rnd(-1, 1)], {
+        color: new T.Color(sh, sh, sh), s0: 3, s1: rnd(7, 10), grow: 5, life: rnd(7, 9), fin: 0.6, fout: 3, opacity: 0.7,
+        v: [rnd(-0.4, 0.4), rnd(3, 5.5), rnd(-0.4, 0.4)], drag: 0.45, delay: rnd(0.2, 0.8) });
+    }
+    // debris + sparks
+    for (let i = 0; i < N(big ? 22 : 9); i++) {
+      const a = Math.random() * 6.28, sp = rnd(5, 11) * (big ? 1.6 : 1);
+      emit(pick(["dirt_01", "dirt_03"]), c, { color: 0x3a3229, s0: rnd(0.25, 0.5) * (big ? 1.8 : 1), s1: rnd(0.4, 0.8) * (big ? 1.8 : 1),
+        life: rnd(0.7, 1.2), fout: 0.4, v: [Math.cos(a) * sp, rnd(4, 9), Math.sin(a) * sp], g: 18, drag: 0.6, spin: rnd(-6, 6) });
+    }
+    for (let i = 0; i < N(big ? 40 : 18); i++) {
+      const a = Math.random() * 6.28, sp = rnd(8, 18) * (big ? 1.4 : 1);
+      emit("flare_01", c, { add: true, color: 0xffc46a, s0: rnd(0.2, 0.4), s1: 0.12, life: rnd(0.35, 0.8), fout: 0.3,
+        v: [Math.cos(a) * sp, rnd(2, 10), Math.sin(a) * sp], g: 14, drag: 1.4 });
+    }
+    shockwave(groundBelow(game, p) || p, big ? 22 : 7, big ? 0.6 : 0.35);
+    light(c, 0xffa040, big ? 60 : 28, big ? 60 : 18, big ? 0.9 : 0.35);
+    const g = groundBelow(game, p, 3);
+    if (g) fadeDecal(decal("scorch_03", g, big ? 9 : 3.2, { color: 0x0b0a09, opacity: 0.75 }), big ? 60 : 25, 0.75);
+    // punch holes in smoke (CS2): pushes nearby smoke out for a moment
+    for (const sm of smokes) sm.hole(p, big ? 16 : 6);
+  }
+
+  function makeSmoke(game, p, LIFE) {
+    scene = game.scene;
+    const group = new T.Group(); group.position.set(p[0], p[1], p[2]); own(group);
+    const R = 3.5, H = 3.3, parts = [];
+    const n = N(46);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28, rr = Math.sqrt(Math.random()) * R, h = Math.pow(Math.random(), 0.8) * H;
+      const shade = 0.7 + 0.24 * (h / H) + rnd(-0.04, 0.04);
+      const s = sprite(pick(SMOKES), { color: new T.Color(shade, shade, shade * 1.02), opacity: 0 });
+      const home = new T.Vector3(Math.cos(a) * rr, 0.4 + h, Math.sin(a) * rr);
+      s.position.set(0, 0.3, 0);
+      const u = { home, base: rnd(3.4, 5.0) * (hi() ? 1 : 1.3), spin: rnd(-0.08, 0.08), delay: rnd(0, 0.5) * (rr / R), off: new T.Vector3(), ph: Math.random() * 6.28 };
+      s.material.rotation = Math.random() * 6.28;
+      group.add(s); parts.push({ s, u });
+    }
+    // canister hiss puff
+    for (let i = 0; i < N(6); i++) emit(pick(SMOKES), [p[0], p[1] + 0.2, p[2]], { color: 0xd8d8d8, s0: 0.3, s1: 1.6, grow: 0.6, life: 1.2, fout: 0.6, opacity: 0.8, v: [rnd(-1, 1), rnd(1, 2.5), rnd(-1, 1)], drag: 2 });
+    let age = 0;
+    const holes = [];
+    const fx = {
+      p, group,
+      hole(hp, strength) {
+        const d = Math.hypot(hp[0] - p[0], hp[2] - p[2]);
+        if (d > R + 4) return;
+        holes.push({ c: new T.Vector3(hp[0] - p[0], hp[1] - p[1], hp[2] - p[2]), t: 0, k: strength });
+      },
+      dispose() { unown(group); parts.forEach(({ s }) => s.material.dispose()); },
+      update(dt) {
+        age += dt;
+        const fade = age > LIFE - 3 ? clamp((LIFE - age) / 3) : 1;
+        for (const h of holes) h.t += dt;
+        for (const { s, u } of parts) {
+          const g = clamp((age - u.delay) / 1.0), e = 1 - Math.pow(1 - g, 3);
+          // HE pushes puffs out, they drift back over ~2 s
+          u.off.multiplyScalar(Math.exp(-dt * 1.4));
+          for (const h of holes) if (h.t < 0.25) {
+            const dir = s.position.clone().sub(h.c); const L = dir.length() || 1;
+            if (L < 5.5) u.off.addScaledVector(dir.divideScalar(L), h.k * (1 - L / 5.5) * dt * 4);
+          }
+          const wob = Math.sin(age * 0.35 + u.ph) * 0.15;
+          s.position.set(u.home.x * e + u.off.x + wob, 0.3 + (u.home.y - 0.3) * e + u.off.y, u.home.z * e + u.off.z);
+          s.scale.setScalar(u.base * (0.3 + 0.7 * e));
+          const thin = clamp(1 - u.off.length() / 3);
+          s.material.opacity = 0.96 * e * fade * thin;
+          s.material.rotation += u.spin * dt;
+        }
+        if (age >= LIFE) { this.dispose(); smokes.splice(smokes.indexOf(fx), 1); return false; }
+        return true;
+      },
+    };
+    smokes.push(fx); groups.push(fx);
+    return fx;
+  }
+
+  function makeFire(game, id, p, LIFE) {
+    scene = game.scene;
+    const base = groundBelow(game, p, 2.5) || p;
+    const group = new T.Group(); group.position.set(base[0], base[1], base[2]); own(group);
+    const R = 2.8, flames = [], wisps = [];
+    for (let i = 0; i < N(24); i++) {
+      const a = Math.random() * 6.28, rr = Math.sqrt(Math.random()) * R;
+      // solid flame body (reads on bright sunlit floors) + additive glow on top of it
+      const body = sprite(pick(["flame_05", "flame_06"]), { color: pick([0xff9a2e, 0xff8420, 0xffb040]) });
+      const glow = sprite(pick(["flame_05", "flame_06"]), { add: true, color: 0xffe0a0, opacity: 0.7 });
+      for (const s of [body, glow]) {
+        s.position.set(Math.cos(a) * rr, 0, Math.sin(a) * rr);
+        s.material.rotation = rnd(-0.15, 0.15);
+        s.userData = { ph: Math.random() * 6.28, h: rnd(1.1, 2.1) * (1 - 0.3 * rr / R), w: rnd(0.9, 1.5), sp: rnd(7, 12), glow: s === glow };
+        group.add(s); flames.push(s);
+      }
+      glow.userData.h *= 0.7; glow.userData.w *= 0.6; glow.userData.ph = body.userData.ph;
+    }
+    for (let i = 0; i < N(14); i++) {
+      const a = Math.random() * 6.28, rr = Math.sqrt(Math.random()) * R * 0.9;
+      const s = sprite(pick(["fire_01", "fire_02"]), { color: 0xff8a26, opacity: 0.85 });
+      s.position.set(Math.cos(a) * rr, 0.25, Math.sin(a) * rr);
+      s.userData = { ph: Math.random() * 6.28, b: rnd(0.9, 1.5) };
+      group.add(s); flames.push(s);
+    }
+    const scorch = decal("scorch_03", base, R * 2.3, { color: 0x080706, opacity: 0.0 });
+    const l = new T.PointLight(0xff7a22, 0, 10, 2); l.position.y = 0.8; group.add(l);
+    let age = 0, out = -1, emitT = 0;
+    const fx = {
+      id, pos: base,
+      extinguish() {
+        if (out >= 0) return; out = 0;
+        for (let i = 0; i < N(10); i++) {
+          const a = Math.random() * 6.28, rr = Math.sqrt(Math.random()) * R;
+          emit(pick(SMOKES), [base[0] + Math.cos(a) * rr, base[1] + 0.3, base[2] + Math.sin(a) * rr], { color: 0xe8e8e8, s0: 0.6, s1: 2.4, grow: 1.2, life: 2, fout: 1.2, opacity: 0.75, v: [0, rnd(1, 2), 0], drag: 1 });
+        }
+      },
+      update(dt) {
+        age += dt; emitT -= dt;
+        let k = age > LIFE - 1.2 ? clamp((LIFE - age) / 1.2) : clamp(age / 0.25);
+        if (out >= 0) { out += dt; k *= clamp(1 - out / 0.45); }
+        for (const s of flames) {
+          const u = s.userData;
+          if (u.h) {
+            const f = 0.75 + 0.2 * Math.sin(age * u.sp + u.ph) + 0.12 * Math.sin(age * u.sp * 2.3 + u.ph * 1.7);
+            const hh = u.h * f * k;
+            s.scale.set(u.w * (0.8 + 0.2 * f) * k + 0.001, hh + 0.001, 1);
+            s.position.y = hh * 0.45;
+            s.material.opacity = (u.glow ? 0.7 : 0.92) * k;
+          } else {
+            const f = 0.85 + 0.15 * Math.sin(age * 6 + u.ph);
+            s.scale.setScalar(u.b * 1.3 * f * k + 0.001); s.material.opacity = 0.85 * k; s.material.rotation += dt * 0.5;
+          }
+        }
+        scorch.material.opacity = Math.min(0.7, age * 1.5) * (age > LIFE ? clamp(1 - (age - LIFE) / 6) : 1);
+        l.intensity = (6 + Math.sin(age * 17) * 1.5 + Math.sin(age * 31) * 1) * k;
+        // embers and dark smoke
+        if (k > 0.2 && emitT <= 0) {
+          emitT = hi() ? 0.06 : 0.12;
+          const a = Math.random() * 6.28, rr = Math.sqrt(Math.random()) * R;
+          const at = [base[0] + Math.cos(a) * rr, base[1] + 0.4, base[2] + Math.sin(a) * rr];
+          if (Math.random() < 0.55) emit("flare_01", at, { add: true, color: 0xffa040, s0: 0.12, s1: 0.06, life: rnd(0.6, 1.2), fout: 0.4, v: [rnd(-0.5, 0.5), rnd(1.5, 3), rnd(-0.5, 0.5)], drag: 0.8 });
+          else { const sh = rnd(0.1, 0.2); emit(pick(SMOKES), [at[0], at[1] + 0.8, at[2]], { color: new T.Color(sh, sh, sh), s0: 0.6, s1: 2.2, grow: 2, life: 2.2, fin: 0.3, fout: 1.2, opacity: 0.45, v: [rnd(-0.3, 0.3), rnd(1.2, 2.2), rnd(-0.3, 0.3)], drag: 0.6 }); }
+        }
+        const done = (out >= 0 && out > 0.5) || age >= LIFE;
+        if (done) {
+          unown(group); flames.forEach((s) => s.material.dispose());
+          fadeDecal(scorch, 20, scorch.material.opacity);
+          fires.delete(id);
+          return false;
+        }
+        return true;
+      },
+    };
+    fires.set(id, fx); groups.push(fx);
+    return fx;
+  }
+
+  function fizzle(game, p) {
+    scene = game.scene;
+    emit("fire_01", [p[0], p[1] + 0.3, p[2]], { add: true, color: 0xff8a2a, s0: 0.5, s1: 1.8, grow: 0.15, life: 0.3, fout: 0.2 });
+    for (let i = 0; i < N(8); i++) emit(pick(SMOKES), [p[0] + rnd(-0.4, 0.4), p[1] + 0.3, p[2] + rnd(-0.4, 0.4)], { color: 0xdedede, s0: 0.5, s1: 2, grow: 1, life: 1.8, fout: 1, opacity: 0.7, v: [rnd(-0.6, 0.6), rnd(0.8, 1.8), rnd(-0.6, 0.6)], drag: 1 });
+  }
+
+  function flashPop(game, p) {
+    scene = game.scene;
+    const c = [p[0], p[1] + 0.15, p[2]];
+    emit("scorch_01", c, { add: true, color: 0xffffff, s0: 0.5, s1: 5, grow: 0.08, life: 0.3, fout: 0.22 });
+    emit("circle_05", c, { add: true, color: 0xf4f6ff, s0: 1, s1: 9, grow: 0.12, life: 0.4, fout: 0.3, opacity: 0.9 });
+    for (let i = 0; i < N(14); i++) { const a = Math.random() * 6.28, sp = rnd(5, 12); emit("flare_01", c, { add: true, s0: 0.25, s1: 0.1, life: rnd(0.2, 0.45), fout: 0.2, v: [Math.cos(a) * sp, rnd(-2, 6), Math.sin(a) * sp], g: 10, drag: 2 }); }
+    for (let i = 0; i < N(4); i++) emit(pick(SMOKES), c, { color: 0xbdbdbd, s0: 0.4, s1: 1.6, grow: 1.2, life: 1.6, fout: 1, opacity: 0.45, v: [rnd(-0.5, 0.5), rnd(0.4, 1), rnd(-0.5, 0.5)], drag: 1 });
+    light(c, 0xeef2ff, 40, 22, 0.25);
+  }
+
+  function update(dt) {
+    for (let i = live.length - 1; i >= 0; i--) if (!stepParticle(live[i], dt)) live.splice(i, 1);
+    for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].update(dt)) groups.splice(i, 1);
+  }
+  function clear() {
+    for (const o of owned) { if (o.parent) o.parent.remove(o); o.traverse?.((x) => { if (x.material) x.material.dispose(); }); }
+    owned.clear(); live.length = 0; smokes.length = 0; groups.length = 0; fires.clear();
+  }
+
+  const api = {
+    preload, update, clear, fires,
+    heBlast: (g, p) => blast(g, p, false),
+    c4Blast: (g, p) => blast(g, p, true),
+    smoke: makeSmoke, fire: makeFire, fizzle, flashPop,
+    fireOut: (ids) => { for (const id of ids) fires.get(id)?.extinguish(); },
+    get counts() { return { particles: live.length, groups: groups.length, smokes: smokes.length, fires: fires.size }; },
+  };
+  window.VXP = api;
+  return api;
 })();
 
 /* ---- grenades-client.js ---- */
@@ -5593,17 +6198,6 @@ const VXGC = (() => {
   const cloneOf = (t) => t.clone(true);
 
   // ----------------------------------------------------------- textures
-  let puffTex = null, fireTex = null;
-  function radial(stops, size = 128) {
-    const c = document.createElement("canvas"); c.width = c.height = size;
-    const x = c.getContext("2d"), g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    for (const [o, col] of stops) g.addColorStop(o, col);
-    x.fillStyle = g; x.fillRect(0, 0, size, size);
-    const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; return t;
-  }
-  const puff = () => puffTex || (puffTex = radial([[0, "rgba(215,218,222,0.95)"], [0.45, "rgba(190,194,200,0.75)"], [1, "rgba(170,175,182,0)"]]));
-  const flame = () => fireTex || (fireTex = radial([[0, "rgba(255,240,170,1)"], [0.35, "rgba(255,150,40,0.85)"], [1, "rgba(255,60,0,0)"]]));
-
   // -------------------------------------------------------------- spawning
   nades.nadeNew = async (m) => {
     const game = I.game; if (!game) return;
@@ -5625,76 +6219,21 @@ const VXGC = (() => {
     const p = m.p, v = distVol(p);
     switch (m.type) {
       case "he":
-        game.effects.explosion(p, 5);
+        VXP.heBlast(game, p);
         I.boomSound(false);
         break;
-      case "flash": {
-        const s = new T.Sprite(new T.SpriteMaterial({ map: radial([[0, "rgba(255,255,255,1)"], [1, "rgba(255,255,255,0)"]]), transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
-        s.position.set(p[0], p[1] + 0.2, p[2]); s.scale.setScalar(1.5); game.scene.add(s);
-        let life = 0.35;
-        fx.push({ update(dt) { life -= dt; s.material.opacity = Math.max(0, life / 0.35); s.scale.setScalar(1.5 + (0.35 - life) * 14); if (life <= 0) { game.scene.remove(s); return false; } return true; } });
+      case "flash":
+        VXP.flashPop(game, p);
         I.noise(0.25, 0.5 * v, { lp: 9000, hp: 1500 }); I.tone(2400, 0.08, 0.25 * v, "square");
         break;
-      }
-      case "smoke": makeSmoke(p); I.noise(0.35, 0.25 * v, { lp: 1800, hp: 300 }); I.tone(180, 0.2, 0.1 * v, "sine", { slide: -90 }); break;
-      case "molotov": case "incendiary": makeFire(p); I.noise(0.5, 0.35 * v, { lp: 1200 }); I.tone(240, 0.3, 0.12 * v, "sine", { slide: -120 }); break;
+      case "smoke": VXP.smoke(game, p, VXG.SMOKE.life); I.noise(0.35, 0.25 * v, { lp: 1800, hp: 300 }); I.tone(180, 0.2, 0.1 * v, "sine", { slide: -90 }); break;
+      case "molotov": case "incendiary":
+        if (m.fizzle) { VXP.fizzle(game, p); I.noise(0.6, 0.3 * v, { lp: 5000, hp: 1500 }); break; }      // landed in smoke
+        VXP.fire(game, m.id, p, VXG.FIRE.life); I.noise(0.5, 0.35 * v, { lp: 1200 }); I.tone(240, 0.3, 0.12 * v, "sine", { slide: -120 }); break;
       case "decoy": makeDecoy(p); break;
       default: break;
     }
   };
-
-  function makeSmoke(p) {
-    const game = I.game, group = new T.Group(); group.position.set(p[0], p[1] + 0.4, p[2]); game.scene.add(group);
-    const sprites = [];
-    for (let i = 0; i < 26; i++) {
-      const m = new T.SpriteMaterial({ map: puff(), transparent: true, depthWrite: false, opacity: 0, color: 0xffffff });
-      const s = new T.Sprite(m);
-      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 2.4, h = Math.random() * 2.6;
-      s.position.set(Math.cos(a) * r, h, Math.sin(a) * r);
-      s.userData = { base: 2.6 + Math.random() * 2.2, ph: Math.random() * 6.28, spd: 0.15 + Math.random() * 0.2, delay: Math.random() * 0.6 };
-      group.add(s); sprites.push(s);
-    }
-    const LIFE = VXG.SMOKE.life; let age = 0;
-    fx.push({ smoke: true, dispose() { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); }, update(dt) {
-      age += dt;
-      const fade = age > LIFE - 3 ? clamp((LIFE - age) / 3) : 1;
-      for (const s of sprites) {
-        const u = s.userData, grow = clamp((age - u.delay) / 1.1), e = 1 - Math.pow(1 - grow, 3);
-        s.scale.setScalar(u.base * (0.25 + 0.75 * e));
-        s.material.opacity = 0.93 * e * fade;
-        s.material.rotation = u.ph + age * u.spd * 0.3;
-        s.position.y += Math.sin(age * 0.6 + u.ph) * 0.0015;
-      }
-      if (age >= LIFE) { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); return false; }
-      return true;
-    } });
-  }
-
-  function makeFire(p) {
-    const game = I.game, group = new T.Group(); group.position.set(p[0], p[1] + 0.1, p[2]); game.scene.add(group);
-    const sprites = [];
-    for (let i = 0; i < 16; i++) {
-      const s = new T.Sprite(new T.SpriteMaterial({ map: flame(), transparent: true, depthWrite: false, blending: T.AdditiveBlending, opacity: 0.9 }));
-      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 2.7;
-      s.position.set(Math.cos(a) * r, 0.35, Math.sin(a) * r);
-      s.userData = { ph: Math.random() * 6.28, base: 0.9 + Math.random() * 0.9 };
-      group.add(s); sprites.push(s);
-    }
-    const light = new T.PointLight(0xff7a22, 2.4, 9, 2); light.position.y = 0.6; group.add(light);
-    const LIFE = VXG.FIRE.life; let age = 0;
-    fx.push({ smoke: true, dispose() { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); }, update(dt) {
-      age += dt;
-      const k = age > LIFE - 1.2 ? clamp((LIFE - age) / 1.2) : clamp(age / 0.3);
-      for (const s of sprites) {
-        const u = s.userData, f = 0.75 + 0.25 * Math.sin(age * 9 + u.ph) + 0.15 * Math.sin(age * 23 + u.ph * 2);
-        s.scale.set(u.base * f * k * 1.1, u.base * f * k * 1.7, 1); s.position.y = 0.3 + u.base * 0.35 * f * k;
-        s.material.opacity = 0.9 * k;
-      }
-      light.intensity = (1.6 + Math.sin(age * 17) * 0.5) * 1.5 * k;
-      if (age >= LIFE) { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); return false; }
-      return true;
-    } });
-  }
 
   function makeDecoy(p) {
     let age = 0, next = 0;
@@ -5757,6 +6296,8 @@ const VXGC = (() => {
       if (!f.n.rest) { f.mesh.rotation.x += f.spin[0] * dt; f.mesh.rotation.y += f.spin[1] * dt; f.mesh.rotation.z += f.spin[2] * dt; }
     }
     fx = fx.filter((e) => e.update(dt));
+    if (!nades._pre) { nades._pre = true; VXP.preload(); }
+    VXP.update(dt);
     // safety: drop anything that never got its boom event
     if (flying.size > 24) { for (const [id, f] of flying) { game.scene.remove(f.mesh); } flying.clear(); }
 
@@ -5799,8 +6340,13 @@ const VXGC = (() => {
     flying.clear();
     for (const e of fx) if (e.smoke) e.dispose();
     fx = fx.filter((e) => !e.smoke);
+    VXP.clear();
     throwAnim = null;
     if (vmN) { vmN.mount.visible = false; vmN.show = 0; }
+  };
+  nades.fireOut = (m) => {
+    VXP.fireOut(m.ids || []);
+    const p = m.p; if (p) I.noise(0.8, 0.25 * distVol(p), { lp: 6000, hp: 1800 });      // hiss
   };
   nades.vmActive = () => !!(vmN && vmN.show > 0.03);
   nades.hide = () => { if (vmN) { vmN.setType(null); vmN.show = 0; } throwAnim = null; };
@@ -5914,6 +6460,23 @@ const VXC = (() => {
 #dm .flash{position:absolute;inset:0;background:#fff;opacity:0}
 #dm .msgs{position:absolute;left:50%;bottom:260px;transform:translateX(-50%);text-align:center;font-weight:700;letter-spacing:.14em;font-size:15px;color:#ff8a7a}
 #bm .bm-cols{grid-template-columns:repeat(5,minmax(0,1fr))}
+#dm .final{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:520px;background:#0b0d11e8;border:1px solid #ffffff1a;padding:26px 34px 22px;text-align:center;display:none;letter-spacing:.12em}
+#dm .final.on{display:block}
+#dm .final h1{margin:0;font-size:15px;font-weight:700;letter-spacing:.32em;color:#9aa3ad}
+#dm .final h2{margin:10px 0 4px;font-size:40px;font-weight:800}
+#dm .final h2.T{color:#f2b13a}#dm .final h2.CT{color:#6fb4ff}
+#dm .final .fs{font-size:56px;font-weight:800;margin:4px 0 14px;font-variant-numeric:tabular-nums}
+#dm .final .fs .T{color:#f2b13a}#dm .final .fs .CT{color:#6fb4ff}#dm .final .fs i{font-style:normal;color:#5d646d;margin:0 18px}
+#dm .final .mvp{font-size:14px;color:#d9dee5;margin-bottom:12px}#dm .final .mvp b{color:#ffd76a}
+#dm .final .next{font-size:12px;color:#8a929b}
+#scoreboard.vx .sb-hist{display:flex;gap:2px;padding:6px 14px 8px;background:#0c0e12d9;align-items:center}
+#scoreboard.vx .sb-hist span{width:18px;height:18px;display:grid;place-items:center;font-size:11px;font-weight:800;color:#0b0d11;border-radius:2px}
+#scoreboard.vx .sb-hist span.T{background:#e5b25d}#scoreboard.vx .sb-hist span.CT{background:#7db3e8}
+#scoreboard.vx .sb-hist span.e{background:#ffffff14}
+#scoreboard.vx .sb-hist span.half{width:2px;background:#ffffff55;margin:0 4px;border-radius:0}
+#scoreboard.vx td.money{color:#a6e86c}
+#scoreboard.vx td.st{font-size:12px;letter-spacing:.1em;color:#ffd76a}
+#scoreboard.vx tr.dead td{opacity:.45}
 #bm .bm-col h3{display:flex;gap:8px;align-items:center;margin:0 0 4px;font-size:14px;letter-spacing:.2em}
 #bm .bm-item{height:clamp(54px,10.5vh,78px)}
 #bm .bm-item .bm-glyph{position:absolute;left:0;right:0;top:14%;font-size:26px;line-height:1.3;width:auto}
@@ -5939,10 +6502,11 @@ const VXC = (() => {
 <div class="msgs" id="dm-msgs"></div>
 <div class="money" id="dm-money"></div>
 <div class="gear" id="dm-gear"></div>
-<div class="flash" id="dm-flash"></div>`;
+<div class="flash" id="dm-flash"></div>
+<div class="final" id="dm-final"></div>`;
     document.body.appendChild(d);
     root.el = d;
-    for (const id of ["banner", "timer", "prog", "prog-l", "prog-b", "hint", "msgs", "money", "gear", "flash"]) root[id] = d.querySelector("#dm-" + id);
+    for (const id of ["banner", "timer", "prog", "prog-l", "prog-b", "hint", "msgs", "money", "gear", "flash", "final"]) root[id] = d.querySelector("#dm-" + id);
   }
 
   let bannerT = 0;
@@ -6005,12 +6569,68 @@ const VXC = (() => {
         break;
       case "match_over": {
         const s = ev.score;
-        banner(s.T > s.CT ? "TERRORISTS WIN THE MATCH" : "COUNTER-TERRORISTS WIN THE MATCH", `${s.T} - ${s.CT}`, s.T > s.CT ? "T" : "CT");
+        showFinal(ev);
         break;
       }
       default: break;
     }
   }
+
+  // ------------------------------------------------- CS-style scoreboard
+  const GLYPH = { eliminated: "\u2620", time: "\u23F1", bomb: "\u2739", defuse: "\u2702" };
+  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const sbOrig = WS.prototype.scoreboard;
+  WS.prototype.scoreboard = function (open, list, me) {
+    const el = lt("scoreboard");
+    if (!S.on || !S.snap) { el && el.classList.remove("vx"); return sbOrig.call(this, open, list, me); }
+    el.classList.toggle("hidden", !open);
+    if (!open) return;
+    el.classList.add("vx");
+    const snap = S.snap, myTeam = game.player.team, pl = S.pl || {};
+    const head = el.querySelector(".sb-head span");
+    if (head) head.textContent = `MIRAGE \u00B7 DEFUSE \u00B7 ROUND ${Math.min(snap.round, 24)}`;
+    const meEid = game.session.net && game.session.net.eid;
+    let html = "";
+    const hist = S.hist || [];
+    html += '<div class="sb-hist">';
+    for (let r = 0; r < 24; r++) {
+      if (r === 12) html += '<span class="half"></span>';
+      const h = hist[r];
+      html += h ? `<span class="${h[0]}" title="${esc(REASON[h[1]] || "")}">${GLYPH[h[1]] || ""}</span>` : '<span class="e"></span>';
+    }
+    html += "</div>";
+    for (const team of ["CT", "T"]) {
+      const rows = list.filter((l) => l.team === team).sort((a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0));
+      html += `<div class="sb-team ${team}"><span>${team === "T" ? "TERRORISTS" : "COUNTER-TERRORISTS"}</span><span>${snap.score[team] || 0}</span></div>`;
+      html += "<table><thead><tr><th>PLAYER</th><th>MONEY</th><th>K</th><th>D</th><th>HS%</th><th></th></tr></thead><tbody>";
+      for (const l of rows) {
+        const eid = l === me ? meEid : l.eid;
+        const info = pl[eid] || [];
+        const hs = l.kills ? Math.round((l.headshots || 0) / l.kills * 100) : 0;
+        const mine = team === myTeam;                      // CS only shows your own team's money
+        const st = !l.alive ? "DEAD" : mine && info[2] ? "C4" : mine && info[1] ? "KIT" : "";
+        html += `<tr class="${l === me ? "me" : ""} ${l.alive ? "" : "dead"}"><td><img class="pfp sb-pfp" src="${md(l.name)}" alt="">${esc(l === me ? l.name + " (you)" : l.name)}</td>`
+          + `<td class="money">${mine && info[0] != null ? "$" + info[0].toLocaleString("en-US") : ""}</td><td>${l.kills || 0}</td><td>${l.deaths || 0}</td><td>${hs}%</td><td class="st">${st}</td></tr>`;
+      }
+      html += "</tbody></table>";
+    }
+    if (html !== this._vxBoard) { this._vxBoard = html; lt("sb-body").innerHTML = html; this._board = null; }
+  };
+
+  // ------------------------------------------------- match end screen
+  function showFinal(ev) {
+    buildDom();
+    const s = ev.score, w = s.T > s.CT ? "T" : "CT";
+    let mvp = null;
+    try { for (const p of game.bots.entities) if (p && p.name && (!mvp || (p.kills || 0) > (mvp.kills || 0))) mvp = p; } catch {}
+    root.final.innerHTML = `<h1>MATCH OVER</h1><h2 class="${w}">${w === "T" ? "TERRORISTS WIN" : "COUNTER-TERRORISTS WIN"}</h2>`
+      + `<div class="fs"><span class="CT">${s.CT}</span><i>:</i><span class="T">${s.T}</span></div>`
+      + (mvp ? `<div class="mvp">MVP &nbsp;<b>${esc(mvp.name)}</b> &nbsp;${mvp.kills || 0} kills</div>` : "")
+      + `<div class="next">A NEW MATCH STARTS IN A FEW SECONDS</div>`;
+    root.final.classList.add("on");
+    S.final = true;
+  }
+  function hideFinal() { if (root.final) root.final.classList.remove("on"); S.final = false; }
 
   const listen = nI.prototype.listen;
   nI.prototype.listen = function (h) {
@@ -6019,6 +6639,9 @@ const VXC = (() => {
     h.dm = (m) => {
       if (m.off) { S.on = false; S.snap = null; hideAll(); return; }
       S.on = true; S.snap = m.s; S.at = performance.now();
+      if (m.pl) S.pl = m.pl;
+      if (m.hist) S.hist = m.hist;
+      if (S.final && m.s.round === 1 && m.s.phase === "freeze") hideFinal();
       for (const ev of m.ev || []) onEvent(ev);
       VXF.sync(S);
     };
@@ -6033,13 +6656,15 @@ const VXC = (() => {
     h.dmflash = (m) => VXF.flashed(m);
     h.nadeNew = (m) => VXF.nadeNew(m);
     h.nadeBoom = (m) => VXF.nadeBoom(m);
+    h.fireOut = (m) => VXF.nades.fireOut?.(m);
     return listen.call(this, h);
   };
 
   function hideAll() {
     if (!root.el) return;
     root.prog.classList.remove("on"); root.timer.classList.remove("on"); root.hint.classList.remove("on");
-    root.money.textContent = ""; root.gear.textContent = "";
+    root.money.textContent = ""; root.gear.textContent = ""; hideFinal();
+    const hm = lt("hud-money"); if (hm) hm.textContent = "$16,000";      // Team DM: money never runs out
     VXF.reset();
   }
 
@@ -6068,7 +6693,14 @@ const VXC = (() => {
     } else if (root.el) {
       VXF.hideVm?.();
     }
-    return frame.call(this, dt);
+    // The game's loop mixes requestAnimationFrame timestamps with performance.now() (its background
+    // timer), so its dt is often NEGATIVE on slow machines: animations stall and the viewmodel draw timer
+    // runs backwards, parking the gun ~1.7 m below the screen.  Drive the game with one steady clock.
+    const w = this.weapons;
+    if (w && !(w.drawT >= 0)) w.drawT = 0;
+    const steady = Math.min(0.05, myDt);
+    this._dt = steady;
+    return frame.call(this, steady);
   };
 
   EI.prototype.hudTick = function (dt) {
@@ -6267,14 +6899,22 @@ const VXC = (() => {
       if (!sel2 && host) {
         const wrapEl = document.createElement("label");
         wrapEl.style.cssText = "display:flex;gap:8px;align-items:center;margin-top:8px";
-        wrapEl.innerHTML = '<span style="letter-spacing:.12em;font-size:12px;opacity:.8">MODE</span><select id="room-mode"><option value="defuse">Defuse (competitive)</option><option value="dm">Team Deathmatch</option></select>';
+        wrapEl.innerHTML = '<span style="letter-spacing:.12em;font-size:12px;opacity:.8">MODE</span><select id="room-mode"><option value="defuse">Defuse (competitive)</option><option value="dm">Team Deathmatch</option></select>'
+          + '<span style="letter-spacing:.12em;font-size:12px;opacity:.8;margin-left:10px">TEAMS</span><select id="room-size"><option value="5">5 v 5</option><option value="3">3 v 3</option><option value="2">2 v 2</option><option value="1">1 v 1</option></select>';
         host.parentElement.appendChild(wrapEl);
-        sel2 = wrapEl.querySelector("select");
-        sel2.onchange = () => this.net?.isAdmin && this.net.send("rules", { rules: { mode: sel2.value } });
+        sel2 = wrapEl.querySelector("#room-mode");
+        sel2.onchange = () => { if (this.net?.isAdmin) { this.net.send("rules", { rules: { mode: sel2.value } }); window.VXM_setMode?.(sel2.value); } };
+        const sz = wrapEl.querySelector("#room-size");
+        sz.onchange = () => { if (this.net?.isAdmin) { this.net.send("rules", { rules: { teamSize: Number(sz.value) } }); window.VXM_setSize?.(Number(sz.value)); } };
       }
       if (sel2) {
-        sel2.value = (this.net && ue.room && ue.room.mode) || "defuse";
+        const rr = (this.net && ue.room) || {};
+        sel2.value = rr.mode || "defuse";
         sel2.disabled = !(this.net && this.net.isAdmin);
+        const sz = document.getElementById("room-size");
+        if (sz) { sz.value = String(rr.teamSize || 5); sz.disabled = sel2.disabled || sel2.value !== "defuse"; }
+        const bots = document.getElementById("room-bots");
+        if (bots) bots.disabled = sel2.disabled || sel2.value === "defuse";
       }
     } catch (e) { console.warn("[defuse] mode selector", e); }
   };
@@ -6296,6 +6936,10 @@ const VXM = (() => {
   const getMode = () => { try { return localStorage.getItem(KEY) === "dm" ? "dm" : "defuse"; } catch { return "defuse"; } };
   const setMode = (m) => { try { localStorage.setItem(KEY, m); } catch {} Tl.mode = m; refresh(); };
   Tl.mode = getMode();
+  const TKEY = "voxstrike.teamsize.v1";
+  const getSize = () => { try { const n = Number(localStorage.getItem(TKEY)); return n >= 1 && n <= 5 ? n : 5; } catch { return 5; } };
+  const setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} Tl.teamSize = n; refresh(); };
+  Tl.teamSize = getSize();
 
   const $ = (id) => document.getElementById(id);
   const css = `
@@ -6322,6 +6966,17 @@ const VXM = (() => {
     modeText.parentElement.appendChild(seg);
     for (const b of seg.children) b.onclick = () => { ye.uiClick(); setMode(b.dataset.mode); };
 
+    // Defuse: team size picker (bots fill both sides); the bot slider is for Team DM.
+    const botsRow = $("opt-bot-count") && $("opt-bot-count").closest(".match-row");
+    if (botsRow) {
+      const row = document.createElement("div");
+      row.className = "match-row"; row.id = "vx-size-row";
+      row.innerHTML = '<span>Teams</span><div class="seg" id="vx-size-seg"><button data-n="5">5 v 5</button><button data-n="3">3 v 3</button><button data-n="2">2 v 2</button><button data-n="1">1 v 1</button></div>';
+      botsRow.parentElement.insertBefore(row, botsRow);
+      for (const b of row.querySelectorAll("button")) b.onclick = () => { ye.uiClick(); setSize(Number(b.dataset.n)); };
+      botsRow.id = botsRow.id || "vx-bots-row";
+    }
+
     // Offline single player is the primary action; the online server room becomes secondary.
     const solo = document.createElement("button");
     solo.className = "m-play"; solo.id = "vx-solo"; solo.textContent = "PLAY VS BOTS";
@@ -6341,6 +6996,11 @@ const VXM = (() => {
     if (!built) return;
     const mode = getMode();
     for (const b of $("vx-mode-seg").children) b.classList.toggle("on", b.dataset.mode === mode);
+    const sizeRow = $("vx-size-row"), botsRow = $("opt-bot-count") && $("opt-bot-count").closest(".match-row");
+    if (sizeRow) { sizeRow.style.display = mode === "defuse" ? "" : "none"; for (const b of sizeRow.querySelectorAll("button")) b.classList.toggle("on", Number(b.dataset.n) === getSize()); }
+    if (botsRow) botsRow.style.display = mode === "defuse" ? "none" : "";
+    const mb = $("mission-bots");
+    if (mb) { const bc = ue.get("match").botCount; mb.textContent = mode === "defuse" ? `${getSize()} V ${getSize()}` : `${bc} BOT${bc === 1 ? "" : "S"}`; }
     const note = document.querySelector('[data-modal="play"] .match-note');
     if (note) note.innerHTML = mode === "defuse"
       ? "Competitive bomb defusal: 1:55 rounds, first to 13, $800 start, buy menu on <kbd>B</kbd>. T: carry the C4 to site A or B, <kbd>5</kbd> then hold fire to plant. CT: hold <kbd>E</kbd> on the bomb to defuse (kit makes it 5 s). <kbd>4</kbd> grenades."
@@ -6361,6 +7021,10 @@ const VXM = (() => {
     const status = $("menu-status");
     try {
       Tl.mode = getMode();
+  const TKEY = "voxstrike.teamsize.v1";
+  const getSize = () => { try { const n = Number(localStorage.getItem(TKEY)); return n >= 1 && n <= 5 ? n : 5; } catch { return 5; } };
+  const setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} Tl.teamSize = n; refresh(); };
+  Tl.teamSize = getSize();
       document.querySelector('[data-modal="play"]')?.classList.add("hidden");
       const host = new pI();
       await host.start(g.mapDef.id || "mirage");
@@ -6379,7 +7043,9 @@ const VXM = (() => {
   // the menu rewrites its labels whenever settings change; put ours back
   setInterval(() => { const g = window.__voxstrike; if (g && g.state === "menu") { if (!built) build(); refresh(); } }, 500);
 
-  return { startOffline, getMode, setMode };
+  window.VXM_setMode = (m) => { try { localStorage.setItem(KEY, m); } catch {} };
+  window.VXM_setSize = (n) => { try { localStorage.setItem(TKEY, String(n)); } catch {} };
+  return { startOffline, getMode, setMode, getSize, setSize };
 })();
 
 /*VXDEFUSE-END*/

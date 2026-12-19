@@ -16,7 +16,9 @@ A Counter-Strike style browser FPS on Mirage: one HTML file plus an `assets` fol
 | `src/client-fx.js` | C4 and defuse-kit viewmodels on the game's own arms, world bomb, sounds. |
 | `src/grenades-host.js`, `src/grenades-client.js` | Grenade physics, effects, damage, throw animation. |
 | `src/client.js` | HUD, input locks while planting / defusing, buy menu, room mode picker. |
-| `src/menu.js` | Main menu: offline single player, mode picker. |
+| `src/menu.js` | Main menu: offline single player, mode picker, team size. |
+| `src/gfx.js` | Graphics options: FXAA / MSAA, anisotropic filtering, sharpening, bloom, color grading. |
+| `src/fx-particles.js` | HE / C4 explosions, smoke volumes, molotov fire (Kenney Particle Pack, CC0). |
 | `tools/build_defuse.py` | Builds `voxstrike-lan/voxstrike-lan.html` from `base/` + `src/`: `python3 -I tools/build_defuse.py` |
 | `tools/check_syntax.py` | `node --check` on the built module. |
 | `tools/test/` | Headless Chromium scenario tests (Playwright): plant, defuse, buy, grenades, bots, full match. |

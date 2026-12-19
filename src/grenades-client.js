@@ -28,17 +28,6 @@ const VXGC = (() => {
   const cloneOf = (t) => t.clone(true);
 
   // ----------------------------------------------------------- textures
-  let puffTex = null, fireTex = null;
-  function radial(stops, size = 128) {
-    const c = document.createElement("canvas"); c.width = c.height = size;
-    const x = c.getContext("2d"), g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    for (const [o, col] of stops) g.addColorStop(o, col);
-    x.fillStyle = g; x.fillRect(0, 0, size, size);
-    const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; return t;
-  }
-  const puff = () => puffTex || (puffTex = radial([[0, "rgba(215,218,222,0.95)"], [0.45, "rgba(190,194,200,0.75)"], [1, "rgba(170,175,182,0)"]]));
-  const flame = () => fireTex || (fireTex = radial([[0, "rgba(255,240,170,1)"], [0.35, "rgba(255,150,40,0.85)"], [1, "rgba(255,60,0,0)"]]));
-
   // -------------------------------------------------------------- spawning
   nades.nadeNew = async (m) => {
     const game = I.game; if (!game) return;
@@ -60,76 +49,21 @@ const VXGC = (() => {
     const p = m.p, v = distVol(p);
     switch (m.type) {
       case "he":
-        game.effects.explosion(p, 5);
+        VXP.heBlast(game, p);
         I.boomSound(false);
         break;
-      case "flash": {
-        const s = new T.Sprite(new T.SpriteMaterial({ map: radial([[0, "rgba(255,255,255,1)"], [1, "rgba(255,255,255,0)"]]), transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
-        s.position.set(p[0], p[1] + 0.2, p[2]); s.scale.setScalar(1.5); game.scene.add(s);
-        let life = 0.35;
-        fx.push({ update(dt) { life -= dt; s.material.opacity = Math.max(0, life / 0.35); s.scale.setScalar(1.5 + (0.35 - life) * 14); if (life <= 0) { game.scene.remove(s); return false; } return true; } });
+      case "flash":
+        VXP.flashPop(game, p);
         I.noise(0.25, 0.5 * v, { lp: 9000, hp: 1500 }); I.tone(2400, 0.08, 0.25 * v, "square");
         break;
-      }
-      case "smoke": makeSmoke(p); I.noise(0.35, 0.25 * v, { lp: 1800, hp: 300 }); I.tone(180, 0.2, 0.1 * v, "sine", { slide: -90 }); break;
-      case "molotov": case "incendiary": makeFire(p); I.noise(0.5, 0.35 * v, { lp: 1200 }); I.tone(240, 0.3, 0.12 * v, "sine", { slide: -120 }); break;
+      case "smoke": VXP.smoke(game, p, VXG.SMOKE.life); I.noise(0.35, 0.25 * v, { lp: 1800, hp: 300 }); I.tone(180, 0.2, 0.1 * v, "sine", { slide: -90 }); break;
+      case "molotov": case "incendiary":
+        if (m.fizzle) { VXP.fizzle(game, p); I.noise(0.6, 0.3 * v, { lp: 5000, hp: 1500 }); break; }      // landed in smoke
+        VXP.fire(game, m.id, p, VXG.FIRE.life); I.noise(0.5, 0.35 * v, { lp: 1200 }); I.tone(240, 0.3, 0.12 * v, "sine", { slide: -120 }); break;
       case "decoy": makeDecoy(p); break;
       default: break;
     }
   };
-
-  function makeSmoke(p) {
-    const game = I.game, group = new T.Group(); group.position.set(p[0], p[1] + 0.4, p[2]); game.scene.add(group);
-    const sprites = [];
-    for (let i = 0; i < 26; i++) {
-      const m = new T.SpriteMaterial({ map: puff(), transparent: true, depthWrite: false, opacity: 0, color: 0xffffff });
-      const s = new T.Sprite(m);
-      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 2.4, h = Math.random() * 2.6;
-      s.position.set(Math.cos(a) * r, h, Math.sin(a) * r);
-      s.userData = { base: 2.6 + Math.random() * 2.2, ph: Math.random() * 6.28, spd: 0.15 + Math.random() * 0.2, delay: Math.random() * 0.6 };
-      group.add(s); sprites.push(s);
-    }
-    const LIFE = VXG.SMOKE.life; let age = 0;
-    fx.push({ smoke: true, dispose() { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); }, update(dt) {
-      age += dt;
-      const fade = age > LIFE - 3 ? clamp((LIFE - age) / 3) : 1;
-      for (const s of sprites) {
-        const u = s.userData, grow = clamp((age - u.delay) / 1.1), e = 1 - Math.pow(1 - grow, 3);
-        s.scale.setScalar(u.base * (0.25 + 0.75 * e));
-        s.material.opacity = 0.93 * e * fade;
-        s.material.rotation = u.ph + age * u.spd * 0.3;
-        s.position.y += Math.sin(age * 0.6 + u.ph) * 0.0015;
-      }
-      if (age >= LIFE) { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); return false; }
-      return true;
-    } });
-  }
-
-  function makeFire(p) {
-    const game = I.game, group = new T.Group(); group.position.set(p[0], p[1] + 0.1, p[2]); game.scene.add(group);
-    const sprites = [];
-    for (let i = 0; i < 16; i++) {
-      const s = new T.Sprite(new T.SpriteMaterial({ map: flame(), transparent: true, depthWrite: false, blending: T.AdditiveBlending, opacity: 0.9 }));
-      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 2.7;
-      s.position.set(Math.cos(a) * r, 0.35, Math.sin(a) * r);
-      s.userData = { ph: Math.random() * 6.28, base: 0.9 + Math.random() * 0.9 };
-      group.add(s); sprites.push(s);
-    }
-    const light = new T.PointLight(0xff7a22, 2.4, 9, 2); light.position.y = 0.6; group.add(light);
-    const LIFE = VXG.FIRE.life; let age = 0;
-    fx.push({ smoke: true, dispose() { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); }, update(dt) {
-      age += dt;
-      const k = age > LIFE - 1.2 ? clamp((LIFE - age) / 1.2) : clamp(age / 0.3);
-      for (const s of sprites) {
-        const u = s.userData, f = 0.75 + 0.25 * Math.sin(age * 9 + u.ph) + 0.15 * Math.sin(age * 23 + u.ph * 2);
-        s.scale.set(u.base * f * k * 1.1, u.base * f * k * 1.7, 1); s.position.y = 0.3 + u.base * 0.35 * f * k;
-        s.material.opacity = 0.9 * k;
-      }
-      light.intensity = (1.6 + Math.sin(age * 17) * 0.5) * 1.5 * k;
-      if (age >= LIFE) { game.scene.remove(group); sprites.forEach((s) => s.material.dispose()); return false; }
-      return true;
-    } });
-  }
 
   function makeDecoy(p) {
     let age = 0, next = 0;
@@ -192,6 +126,8 @@ const VXGC = (() => {
       if (!f.n.rest) { f.mesh.rotation.x += f.spin[0] * dt; f.mesh.rotation.y += f.spin[1] * dt; f.mesh.rotation.z += f.spin[2] * dt; }
     }
     fx = fx.filter((e) => e.update(dt));
+    if (!nades._pre) { nades._pre = true; VXP.preload(); }
+    VXP.update(dt);
     // safety: drop anything that never got its boom event
     if (flying.size > 24) { for (const [id, f] of flying) { game.scene.remove(f.mesh); } flying.clear(); }
 
@@ -234,8 +170,13 @@ const VXGC = (() => {
     flying.clear();
     for (const e of fx) if (e.smoke) e.dispose();
     fx = fx.filter((e) => !e.smoke);
+    VXP.clear();
     throwAnim = null;
     if (vmN) { vmN.mount.visible = false; vmN.show = 0; }
+  };
+  nades.fireOut = (m) => {
+    VXP.fireOut(m.ids || []);
+    const p = m.p; if (p) I.noise(0.8, 0.25 * distVol(p), { lp: 6000, hp: 1800 });      // hiss
   };
   nades.vmActive = () => !!(vmN && vmN.show > 0.03);
   nades.hide = () => { if (vmN) { vmN.setType(null); vmN.show = 0; } throwAnim = null; };

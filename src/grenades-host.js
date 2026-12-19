@@ -65,7 +65,7 @@ const VXG = (() => {
 
   P.dmSmoked = function (a, b) {
     for (const s of this.smokes) {
-      if (this.time > s.until) continue;
+      if (this.time > s.until || this.time < (s.clearUntil || 0)) continue;
       const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L2 = dot(ab, ab);
       if (L2 < 1e-6) continue;
       let u = ((s.pos[0] - a[0]) * ab[0] + (s.pos[1] - a[1]) * ab[1] + (s.pos[2] - a[2]) * ab[2]) / L2;
@@ -109,9 +109,18 @@ const VXG = (() => {
     this.smokes = this.smokes.filter((s) => now <= s.until);
   };
 
+  const inSmoke = (room, p) => room.smokes.some((s) => room.time <= s.until && Math.hypot(p[0] - s.pos[0], p[2] - s.pos[2]) < s.r && p[1] - s.pos[1] < 3.2 && p[1] - s.pos[1] > -1.5);
+
   P.dmDetonate = function (n) {
     const owner = this.entities.find((e) => e.id === n.owner);
     const pos = [...n.pos];
+    if ((n.type === "molotov" || n.type === "incendiary") && inSmoke(this, pos)) {      // CS: fizzles in smoke
+      this.io.broadcast({ t: "nadeBoom", id: n.id, type: n.type, p: pos, fizzle: 1 });
+      return;
+    }
+    if (n.type === "he") {                    // CS2: an HE briefly blows a hole in smoke
+      for (const s of this.smokes) if (Math.hypot(pos[0] - s.pos[0], pos[2] - s.pos[2]) < s.r + 1.5) s.clearUntil = this.time + 1.2;
+    }
     this.io.broadcast({ t: "nadeBoom", id: n.id, type: n.type, p: pos });
     switch (n.type) {
       case "he": {
@@ -144,9 +153,18 @@ const VXG = (() => {
         }
         break;
       }
-      case "smoke": this.smokes.push({ pos, r: SMOKE.r, until: this.time + SMOKE.life }); break;
+      case "smoke": {
+        this.smokes.push({ pos, r: SMOKE.r, until: this.time + SMOKE.life, clearUntil: 0 });
+        // CS: a smoke that blooms over a fire puts it out
+        const out = this.fires.filter((f) => Math.hypot(f.pos[0] - pos[0], f.pos[2] - pos[2]) < SMOKE.r + f.r * 0.6 && Math.abs(f.pos[1] - pos[1]) < 3);
+        if (out.length) {
+          this.fires = this.fires.filter((f) => !out.includes(f));
+          this.io.broadcast({ t: "fireOut", ids: out.map((f) => f.id), p: pos });
+        }
+        break;
+      }
       case "molotov": case "incendiary":
-        this.fires.push({ pos, r: FIRE.r, until: this.time + FIRE.life, nextTick: this.time, owner: n.owner, type: n.type }); break;
+        this.fires.push({ id: n.id, pos, r: FIRE.r, until: this.time + FIRE.life, nextTick: this.time, owner: n.owner, type: n.type }); break;
       default: break;
     }
   };

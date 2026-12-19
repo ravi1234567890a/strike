@@ -17,6 +17,7 @@ const VXH = (() => {
   const PRICE = { vest: 650, vesthelm: 1000, helmOnly: 350, kit: RULES.kitPrice };
 
   Tl.mode = "defuse";
+  Tl.teamSize = 5;                                  // Defuse fills both teams with bots to N v N
 
   const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const killClass = (cfg) => {
@@ -32,14 +33,25 @@ const VXH = (() => {
   const P = PI.prototype;
   const orig = {};
   for (const k of ["step", "runCmd", "respawn", "applyDamage", "receive", "setRules", "removeHuman",
-                   "resetMatch", "setTeam", "broadcastRoster", "addHuman", "findTarget", "splash"]) orig[k] = P[k];
+                   "resetMatch", "setTeam", "broadcastRoster", "addHuman", "findTarget", "splash", "syncBots"]) orig[k] = P[k];
 
   P.dmOn = function () { return !!this.dm; };
+
+  // Defuse: bots fill both sides up to teamSize v teamSize (5v5 like CS); TDM keeps the bot slider.
+  P.syncBots = function () {
+    if (this.rules.mode !== "defuse") return orig.syncBots.call(this);
+    const n = Math.max(1, Math.min(5, this.rules.teamSize || 5));
+    const keep = this.rules.botCount;
+    this.rules.botCount = Math.max(0, 2 * n - this.humans.size);
+    try { orig.syncBots.call(this); } finally { this.rules.botCount = keep; }
+  };
 
   P.setRules = function (e) {
     const prev = this.rules.mode || "defuse";
     const mode = e && (e.mode === "dm" || e.mode === "defuse") ? e.mode : prev;
-    this.rules = { ...D0(e, this.rules), mode };
+    const ts = Number(e && e.teamSize);
+    const teamSize = Number.isFinite(ts) && ts >= 1 && ts <= 5 ? Math.round(ts) : (this.rules.teamSize || 5);
+    this.rules = { ...D0(e, this.rules), mode, teamSize };
     this.syncBots();
     this.io.broadcast({ t: "rules", rules: this.rules });
     if (mode !== prev) this.dmModeChanged();
@@ -107,6 +119,7 @@ const VXH = (() => {
     const m = new DefuseMatch({ sites: MIRAGE_SITES });
     this.dm = m;
     this.dmEvents = [];
+    this.dmHist = [];
     this.dmNext = 0;
     this.dmSyncPlayers();
     m.startRound();
@@ -168,10 +181,11 @@ const VXH = (() => {
   P.dmPickBotSites = function () {
     const m = this.dm, names = Object.keys(m.sites);
     const siteT = names[Math.random() * names.length | 0];
-    const siteCT = Math.random() < 0.5 ? siteT : names[Math.random() * names.length | 0];
-    for (const b of this.bots) {
-      b.brain.dmSite = b.team === "T" ? (Math.random() < 0.8 ? siteT : names[Math.random() * names.length | 0]) : siteCT;
-    }
+    // CTs split between the sites like a real CT setup (alternating, random start); Ts mostly stack one site.
+    const cts = this.bots.filter((b) => b.team === "CT").sort(() => Math.random() - 0.5);
+    const first = Math.random() * names.length | 0;
+    cts.forEach((b, i) => { b.brain.dmSite = names[(first + i) % names.length]; });
+    for (const b of this.bots) if (b.team === "T") b.brain.dmSite = Math.random() < 0.8 ? siteT : names[Math.random() * names.length | 0];
   };
 
   P.dmBotBuy = function (b, p, keep) {
@@ -242,7 +256,13 @@ const VXH = (() => {
   };
 
   P.dmBroadcast = function (ev = []) {
-    this.io.broadcast({ t: "dm", s: this.dm.snapshot(), ev, dead: undefined });
+    // scoreboard extras: money / kit / bomb per entity, and the round history strip
+    const pl = {};
+    for (const e of this.entities) {
+      const p = this.dm.players.get(e.id);
+      if (p) pl[e.eid] = [p.money, p.hasKit ? 1 : 0, this.dm.bomb.carrier === e.id ? 1 : 0];
+    }
+    this.io.broadcast({ t: "dm", s: this.dm.snapshot(), ev, pl, hist: this.dmHist || [] });
   };
 
   P.dmSendMe = function (h) {
@@ -276,6 +296,7 @@ const VXH = (() => {
           this.broadcastRoster();
           break;
         case "round_end":
+          (this.dmHist = this.dmHist || []).push([ev.winner, ev.reason]);
           if (ev.reason === "bomb") this.dmExplode();
           for (const h of this.humans.values()) this.dmSendMe(h);
           break;

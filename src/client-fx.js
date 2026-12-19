@@ -306,7 +306,13 @@ const VXF = (() => {
   // ----------------------------------------------------------- misc hooks
   function roundEnd(reason) {
     defuseInfo = null; planting = null;
-    if (reason === "bomb") boomSound(true);
+    if (reason === "bomb") {
+      boomSound(true);
+      const bp = (S && S.snap && S.snap.bomb && S.snap.bomb.pos) || world.pos;
+      if (game && bp) VXP.c4Blast(game, bp);
+      if (world.bomb) world.bomb.root.visible = false;
+      world.state = "exploded";
+    }
     if (reason === "defuse") beep("defdone");
   }
   function reset() {
@@ -332,7 +338,7 @@ const VXF = (() => {
 
   const api = {
     frame, reset, sync, beep, plantStart, planted, dropped, pickedUp, defuseStart, defuseStop, defusing, roundEnd,
-    equipC4, cycleNade, hideNade, hideVm, flashed, nadeNew: (m) => nades.nadeNew?.(m), nadeBoom: (m) => nades.nadeBoom?.(m),
+    equipC4, cycleNade, hideNade, hideVm, flashed, nades, nadeNew: (m) => nades.nadeNew?.(m), nadeBoom: (m) => nades.nadeBoom?.(m),
     _internals: { RIG, vm, world, T, tone, noise, boomSound, loadGLB, normalised, loadOnce, unscaledHolder, buildRig, applyHolder, POSE, nades, ac, get S() { return S; }, get game() { return game; }, keyClick },
   };
   window.__vxf = api._internals;

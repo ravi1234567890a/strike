@@ -103,6 +103,23 @@ const VXC = (() => {
 #dm .flash{position:absolute;inset:0;background:#fff;opacity:0}
 #dm .msgs{position:absolute;left:50%;bottom:260px;transform:translateX(-50%);text-align:center;font-weight:700;letter-spacing:.14em;font-size:15px;color:#ff8a7a}
 #bm .bm-cols{grid-template-columns:repeat(5,minmax(0,1fr))}
+#dm .final{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:520px;background:#0b0d11e8;border:1px solid #ffffff1a;padding:26px 34px 22px;text-align:center;display:none;letter-spacing:.12em}
+#dm .final.on{display:block}
+#dm .final h1{margin:0;font-size:15px;font-weight:700;letter-spacing:.32em;color:#9aa3ad}
+#dm .final h2{margin:10px 0 4px;font-size:40px;font-weight:800}
+#dm .final h2.T{color:#f2b13a}#dm .final h2.CT{color:#6fb4ff}
+#dm .final .fs{font-size:56px;font-weight:800;margin:4px 0 14px;font-variant-numeric:tabular-nums}
+#dm .final .fs .T{color:#f2b13a}#dm .final .fs .CT{color:#6fb4ff}#dm .final .fs i{font-style:normal;color:#5d646d;margin:0 18px}
+#dm .final .mvp{font-size:14px;color:#d9dee5;margin-bottom:12px}#dm .final .mvp b{color:#ffd76a}
+#dm .final .next{font-size:12px;color:#8a929b}
+#scoreboard.vx .sb-hist{display:flex;gap:2px;padding:6px 14px 8px;background:#0c0e12d9;align-items:center}
+#scoreboard.vx .sb-hist span{width:18px;height:18px;display:grid;place-items:center;font-size:11px;font-weight:800;color:#0b0d11;border-radius:2px}
+#scoreboard.vx .sb-hist span.T{background:#e5b25d}#scoreboard.vx .sb-hist span.CT{background:#7db3e8}
+#scoreboard.vx .sb-hist span.e{background:#ffffff14}
+#scoreboard.vx .sb-hist span.half{width:2px;background:#ffffff55;margin:0 4px;border-radius:0}
+#scoreboard.vx td.money{color:#a6e86c}
+#scoreboard.vx td.st{font-size:12px;letter-spacing:.1em;color:#ffd76a}
+#scoreboard.vx tr.dead td{opacity:.45}
 #bm .bm-col h3{display:flex;gap:8px;align-items:center;margin:0 0 4px;font-size:14px;letter-spacing:.2em}
 #bm .bm-item{height:clamp(54px,10.5vh,78px)}
 #bm .bm-item .bm-glyph{position:absolute;left:0;right:0;top:14%;font-size:26px;line-height:1.3;width:auto}
@@ -128,10 +145,11 @@ const VXC = (() => {
 <div class="msgs" id="dm-msgs"></div>
 <div class="money" id="dm-money"></div>
 <div class="gear" id="dm-gear"></div>
-<div class="flash" id="dm-flash"></div>`;
+<div class="flash" id="dm-flash"></div>
+<div class="final" id="dm-final"></div>`;
     document.body.appendChild(d);
     root.el = d;
-    for (const id of ["banner", "timer", "prog", "prog-l", "prog-b", "hint", "msgs", "money", "gear", "flash"]) root[id] = d.querySelector("#dm-" + id);
+    for (const id of ["banner", "timer", "prog", "prog-l", "prog-b", "hint", "msgs", "money", "gear", "flash", "final"]) root[id] = d.querySelector("#dm-" + id);
   }
 
   let bannerT = 0;
@@ -194,12 +212,68 @@ const VXC = (() => {
         break;
       case "match_over": {
         const s = ev.score;
-        banner(s.T > s.CT ? "TERRORISTS WIN THE MATCH" : "COUNTER-TERRORISTS WIN THE MATCH", `${s.T} - ${s.CT}`, s.T > s.CT ? "T" : "CT");
+        showFinal(ev);
         break;
       }
       default: break;
     }
   }
+
+  // ------------------------------------------------- CS-style scoreboard
+  const GLYPH = { eliminated: "\u2620", time: "\u23F1", bomb: "\u2739", defuse: "\u2702" };
+  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const sbOrig = WS.prototype.scoreboard;
+  WS.prototype.scoreboard = function (open, list, me) {
+    const el = lt("scoreboard");
+    if (!S.on || !S.snap) { el && el.classList.remove("vx"); return sbOrig.call(this, open, list, me); }
+    el.classList.toggle("hidden", !open);
+    if (!open) return;
+    el.classList.add("vx");
+    const snap = S.snap, myTeam = game.player.team, pl = S.pl || {};
+    const head = el.querySelector(".sb-head span");
+    if (head) head.textContent = `MIRAGE \u00B7 DEFUSE \u00B7 ROUND ${Math.min(snap.round, 24)}`;
+    const meEid = game.session.net && game.session.net.eid;
+    let html = "";
+    const hist = S.hist || [];
+    html += '<div class="sb-hist">';
+    for (let r = 0; r < 24; r++) {
+      if (r === 12) html += '<span class="half"></span>';
+      const h = hist[r];
+      html += h ? `<span class="${h[0]}" title="${esc(REASON[h[1]] || "")}">${GLYPH[h[1]] || ""}</span>` : '<span class="e"></span>';
+    }
+    html += "</div>";
+    for (const team of ["CT", "T"]) {
+      const rows = list.filter((l) => l.team === team).sort((a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0));
+      html += `<div class="sb-team ${team}"><span>${team === "T" ? "TERRORISTS" : "COUNTER-TERRORISTS"}</span><span>${snap.score[team] || 0}</span></div>`;
+      html += "<table><thead><tr><th>PLAYER</th><th>MONEY</th><th>K</th><th>D</th><th>HS%</th><th></th></tr></thead><tbody>";
+      for (const l of rows) {
+        const eid = l === me ? meEid : l.eid;
+        const info = pl[eid] || [];
+        const hs = l.kills ? Math.round((l.headshots || 0) / l.kills * 100) : 0;
+        const mine = team === myTeam;                      // CS only shows your own team's money
+        const st = !l.alive ? "DEAD" : mine && info[2] ? "C4" : mine && info[1] ? "KIT" : "";
+        html += `<tr class="${l === me ? "me" : ""} ${l.alive ? "" : "dead"}"><td><img class="pfp sb-pfp" src="${md(l.name)}" alt="">${esc(l === me ? l.name + " (you)" : l.name)}</td>`
+          + `<td class="money">${mine && info[0] != null ? "$" + info[0].toLocaleString("en-US") : ""}</td><td>${l.kills || 0}</td><td>${l.deaths || 0}</td><td>${hs}%</td><td class="st">${st}</td></tr>`;
+      }
+      html += "</tbody></table>";
+    }
+    if (html !== this._vxBoard) { this._vxBoard = html; lt("sb-body").innerHTML = html; this._board = null; }
+  };
+
+  // ------------------------------------------------- match end screen
+  function showFinal(ev) {
+    buildDom();
+    const s = ev.score, w = s.T > s.CT ? "T" : "CT";
+    let mvp = null;
+    try { for (const p of game.bots.entities) if (p && p.name && (!mvp || (p.kills || 0) > (mvp.kills || 0))) mvp = p; } catch {}
+    root.final.innerHTML = `<h1>MATCH OVER</h1><h2 class="${w}">${w === "T" ? "TERRORISTS WIN" : "COUNTER-TERRORISTS WIN"}</h2>`
+      + `<div class="fs"><span class="CT">${s.CT}</span><i>:</i><span class="T">${s.T}</span></div>`
+      + (mvp ? `<div class="mvp">MVP &nbsp;<b>${esc(mvp.name)}</b> &nbsp;${mvp.kills || 0} kills</div>` : "")
+      + `<div class="next">A NEW MATCH STARTS IN A FEW SECONDS</div>`;
+    root.final.classList.add("on");
+    S.final = true;
+  }
+  function hideFinal() { if (root.final) root.final.classList.remove("on"); S.final = false; }
 
   const listen = nI.prototype.listen;
   nI.prototype.listen = function (h) {
@@ -208,6 +282,9 @@ const VXC = (() => {
     h.dm = (m) => {
       if (m.off) { S.on = false; S.snap = null; hideAll(); return; }
       S.on = true; S.snap = m.s; S.at = performance.now();
+      if (m.pl) S.pl = m.pl;
+      if (m.hist) S.hist = m.hist;
+      if (S.final && m.s.round === 1 && m.s.phase === "freeze") hideFinal();
       for (const ev of m.ev || []) onEvent(ev);
       VXF.sync(S);
     };
@@ -222,13 +299,15 @@ const VXC = (() => {
     h.dmflash = (m) => VXF.flashed(m);
     h.nadeNew = (m) => VXF.nadeNew(m);
     h.nadeBoom = (m) => VXF.nadeBoom(m);
+    h.fireOut = (m) => VXF.nades.fireOut?.(m);
     return listen.call(this, h);
   };
 
   function hideAll() {
     if (!root.el) return;
     root.prog.classList.remove("on"); root.timer.classList.remove("on"); root.hint.classList.remove("on");
-    root.money.textContent = ""; root.gear.textContent = "";
+    root.money.textContent = ""; root.gear.textContent = ""; hideFinal();
+    const hm = lt("hud-money"); if (hm) hm.textContent = "$16,000";      // Team DM: money never runs out
     VXF.reset();
   }
 
@@ -257,7 +336,14 @@ const VXC = (() => {
     } else if (root.el) {
       VXF.hideVm?.();
     }
-    return frame.call(this, dt);
+    // The game's loop mixes requestAnimationFrame timestamps with performance.now() (its background
+    // timer), so its dt is often NEGATIVE on slow machines: animations stall and the viewmodel draw timer
+    // runs backwards, parking the gun ~1.7 m below the screen.  Drive the game with one steady clock.
+    const w = this.weapons;
+    if (w && !(w.drawT >= 0)) w.drawT = 0;
+    const steady = Math.min(0.05, myDt);
+    this._dt = steady;
+    return frame.call(this, steady);
   };
 
   EI.prototype.hudTick = function (dt) {
@@ -456,14 +542,22 @@ const VXC = (() => {
       if (!sel2 && host) {
         const wrapEl = document.createElement("label");
         wrapEl.style.cssText = "display:flex;gap:8px;align-items:center;margin-top:8px";
-        wrapEl.innerHTML = '<span style="letter-spacing:.12em;font-size:12px;opacity:.8">MODE</span><select id="room-mode"><option value="defuse">Defuse (competitive)</option><option value="dm">Team Deathmatch</option></select>';
+        wrapEl.innerHTML = '<span style="letter-spacing:.12em;font-size:12px;opacity:.8">MODE</span><select id="room-mode"><option value="defuse">Defuse (competitive)</option><option value="dm">Team Deathmatch</option></select>'
+          + '<span style="letter-spacing:.12em;font-size:12px;opacity:.8;margin-left:10px">TEAMS</span><select id="room-size"><option value="5">5 v 5</option><option value="3">3 v 3</option><option value="2">2 v 2</option><option value="1">1 v 1</option></select>';
         host.parentElement.appendChild(wrapEl);
-        sel2 = wrapEl.querySelector("select");
-        sel2.onchange = () => this.net?.isAdmin && this.net.send("rules", { rules: { mode: sel2.value } });
+        sel2 = wrapEl.querySelector("#room-mode");
+        sel2.onchange = () => { if (this.net?.isAdmin) { this.net.send("rules", { rules: { mode: sel2.value } }); window.VXM_setMode?.(sel2.value); } };
+        const sz = wrapEl.querySelector("#room-size");
+        sz.onchange = () => { if (this.net?.isAdmin) { this.net.send("rules", { rules: { teamSize: Number(sz.value) } }); window.VXM_setSize?.(Number(sz.value)); } };
       }
       if (sel2) {
-        sel2.value = (this.net && ue.room && ue.room.mode) || "defuse";
+        const rr = (this.net && ue.room) || {};
+        sel2.value = rr.mode || "defuse";
         sel2.disabled = !(this.net && this.net.isAdmin);
+        const sz = document.getElementById("room-size");
+        if (sz) { sz.value = String(rr.teamSize || 5); sz.disabled = sel2.disabled || sel2.value !== "defuse"; }
+        const bots = document.getElementById("room-bots");
+        if (bots) bots.disabled = sel2.disabled || sel2.value === "defuse";
       }
     } catch (e) { console.warn("[defuse] mode selector", e); }
   };

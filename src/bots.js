@@ -55,6 +55,13 @@ const VXB = (() => {
     const m = this.m, dm = m.dm;
     if (!dm) return origUpdate.call(this, dt, t);
     const b = this.bot, ms = b.ms;
+    // One stuck episode (closed boards, a ledge, a crowd) should be enough to try another route: the
+    // original penalty (cost x8) needs several 0.9 s stalls, which loses a retake. Make it x512.
+    if (m.nav && !m.nav._vxPen) {
+      const pen = m.nav.penalize.bind(m.nav);
+      m.nav.penalize = (a, c) => { pen(a, c); pen(a, c); pen(a, c); };
+      m.nav._vxPen = true;
+    }
     const standStill = (fn) => {
       const x = ms.pos[0], z = ms.pos[2];
       fn();
@@ -81,7 +88,24 @@ const VXB = (() => {
     }
     // A defuser that is already mid-defuse stays on it unless shot at.
     this.wantUse = use;
-    if (use) return standStill(() => origUpdate.call(this, dt, t));
+    if (use) { this.vxProg = null; return standStill(() => origUpdate.call(this, dt, t)); }
+
+    // No progress for 2.5 s while walking somewhere (a climb it cannot make, closed boards, a jam):
+    // block the edges into the node it cannot reach and plan another route.
+    if (!this.target && this.path && this.pathIdx < this.path.length) {
+      const pr = this.vxProg;
+      if (!pr || d2(b.pos, pr.p) > 1.5) this.vxProg = { p: [...b.pos], t };
+      else if (t - pr.t > 2.5) {
+        const nav = m.nav, next = this.path[this.pathIdx];
+        const nn = nav.nodes.find((n) => n.p === next) || nav.nearest(next);
+        for (const n of nav.nodes) {
+          if (d2(n.p, b.pos) > 6) continue;
+          for (const e of n.edges) if (e.to === nn.i) e.cost *= 1000;
+        }
+        this.pickGoal();
+        this.vxProg = { p: [...b.pos], t };
+      }
+    } else this.vxProg = null;
     return origUpdate.call(this, dt, t);
   };
 
