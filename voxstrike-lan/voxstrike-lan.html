@@ -4177,6 +4177,8 @@ class mI{constructor(e){this.game=e,this.host=null,this.guest=null,this.inGame=!
 
 try{
 /*VXDEFUSE-BEGIN*/
+const VX_BUILD = Object.freeze({ commit: "dfbdebf", built: "2026-12-19" });
+
 const VXD = (() => {
 // VoxStrike Defuse mode: rules engine (step 1).
 // Pure logic, no rendering/networking. The host room core drives it each tick.
@@ -8194,6 +8196,720 @@ const VXL = (() => {
 })();
 window.VXL = VXL;
 window.VXR = VXR;      // tests point the signalling service at a local server
+
+/* ---- bench-stats.js ---- */
+/* VoxStrike: frame-time statistics for the timedemo and the performance overlay (Phase 0).
+ * Pure functions with no game dependencies, so they are unit-tested in Node
+ * (tools/test/bench-stats.test.mjs).
+ *
+ * A sample row is one rendered frame:
+ *   { t: seconds since start, frame: ms since previous frame, cpu: ms spent in the game's frame(),
+ *     render: ms in renderWorld, sim: ms of host simulation since previous frame,
+ *     calls: draw calls, tris: triangles, particles: live effect particles, heap: MB (Chrome only) }
+ */
+const VXSTATS = (() => {
+  const COLS = ["t", "frame", "cpu", "render", "sim", "calls", "tris", "particles", "heap"];
+  const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+  const max = (a) => a.reduce((m, x) => (x > m ? x : m), 0);
+  function pct(sorted, p) {                     // nearest-rank percentile of an ascending array
+    if (!sorted.length) return 0;
+    const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[i];
+  }
+  const r1 = (x) => Math.round(x * 10) / 10;
+
+  /* warmup: seconds at the start left out of the numbers (first-use shader compiles); their worst
+   * frame is still reported as warmupWorstMs. */
+  function summarize(rows, { warmup = 1 } = {}) {
+    const use = rows.filter((r) => r.t >= warmup && r.frame > 0);
+    const warm = rows.filter((r) => r.t < warmup && r.frame > 0);
+    const ft = use.map((r) => r.frame);
+    const asc = [...ft].sort((a, b) => a - b);
+    const desc = [...asc].reverse();
+    const worst1 = desc.slice(0, Math.max(1, Math.ceil(desc.length * 0.01)));
+    const seconds = ft.reduce((s, x) => s + x, 0) / 1000;
+    const col = (k) => use.map((r) => r[k]).filter((x) => typeof x === "number" && isFinite(x));
+    return {
+      frames: use.length,
+      seconds: r1(seconds),
+      avgFps: seconds > 0 ? r1(use.length / seconds) : 0,
+      low1Fps: worst1.length && mean(worst1) > 0 ? r1(1000 / mean(worst1)) : 0,    // fps over the slowest 1 % of frames
+      worstMs: r1(max(ft)),
+      p50Ms: r1(pct(asc, 50)), p95Ms: r1(pct(asc, 95)), p99Ms: r1(pct(asc, 99)),
+      framesOver22: ft.filter((x) => x > 22).length,                          // slower than 45 fps
+      framesOver40: ft.filter((x) => x > 40).length,                          // the plan's "no frame over 40 ms"
+      cpuAvg: r1(mean(col("cpu"))), cpuMax: r1(max(col("cpu"))),
+      renderAvg: r1(mean(col("render"))), renderMax: r1(max(col("render"))),
+      simAvg: r1(mean(col("sim"))), simMax: r1(max(col("sim"))),
+      callsAvg: Math.round(mean(col("calls"))), callsMax: max(col("calls")),
+      trisAvg: Math.round(mean(col("tris"))), trisMax: max(col("tris")),
+      particlesMax: max(col("particles")),
+      heapMaxMB: r1(max(col("heap"))),
+      warmupWorstMs: r1(max(warm.map((r) => r.frame))),
+    };
+  }
+
+  function toCSV(rows) {
+    const out = [COLS.join(",")];
+    for (const r of rows) out.push(COLS.map((k) => (typeof r[k] === "number" ? (Number.isInteger(r[k]) ? r[k] : r[k].toFixed(2)) : "")).join(","));
+    return out.join("\n") + "\n";
+  }
+
+  /* Plain text for pasting into a message. info: { build, gpu, screen, preset, ... } */
+  function text(s, info = {}) {
+    const lines = [
+      "VoxStrike timedemo" + (info.build ? ` (${info.build})` : ""),
+      `Average ${s.avgFps} fps · 1% low ${s.low1Fps} fps · worst frame ${s.worstMs} ms`,
+      `Frames ${s.frames} in ${s.seconds} s · median ${s.p50Ms} ms · 95% ${s.p95Ms} ms · 99% ${s.p99Ms} ms`,
+      `Frames slower than 45 fps: ${s.framesOver22} · over 40 ms: ${s.framesOver40}`,
+      `Game code ${s.cpuAvg} ms avg (max ${s.cpuMax}) · render ${s.renderAvg} ms · simulation ${s.simAvg} ms (max ${s.simMax})`,
+      `Draw calls ${s.callsAvg} avg (max ${s.callsMax}) · triangles ${s.trisAvg} avg (max ${s.trisMax}) · particles max ${s.particlesMax}`,
+      `Memory max ${s.heapMaxMB || "n/a"} MB · first-second worst frame ${s.warmupWorstMs} ms`,
+    ];
+    for (const [k, v] of Object.entries(info)) if (k !== "build" && v != null && v !== "") lines.push(`${k}: ${v}`);
+    return lines.join("\n");
+  }
+
+  return { summarize, toCSV, text, pct, COLS };
+})();
+if (typeof window !== "undefined") window.VXSTATS = VXSTATS;
+
+/* ---- perf.js ---- */
+/* VoxStrike: performance overlay and debug report (Phase 0, workstreams A and H).
+ *
+ *   Settings > DEBUG > Performance overlay   frame ms, game code ms, render ms, simulation ms,
+ *                                            draw calls, triangles, particles, JS memory, render
+ *                                            size, and a graph of the last 120 frame times.
+ *   Settings > DEBUG > Copy debug report     version, browser, GPU, settings, last timedemo and
+ *                                            recent console errors, as text to paste in a message.
+ *   Settings > DEBUG > Run timedemo          see timedemo.js.
+ * No function key is used (Chromebook keyboards have none by default).
+ */
+const VXPERF = (() => {
+  const BUILD = typeof VX_BUILD !== "undefined" ? VX_BUILD : { commit: "dev", built: "" };
+  const LAST_KEY = "voxstrike.timedemo.last";
+
+  // ------------------------------------------------------------ setting (teach the store our key)
+  const DEF = { perfOverlay: false };
+  Object.assign(ru.debug, DEF);
+  try {
+    const raw = JSON.parse(localStorage.getItem(np) || "null");
+    const v = (raw && raw.debug) || {};
+    for (const k of Object.keys(DEF)) ue.data.debug[k] = typeof v[k] === typeof DEF[k] ? v[k] : DEF[k];
+  } catch { for (const k of Object.keys(DEF)) if (ue.data.debug[k] === undefined) ue.data.debug[k] = DEF[k]; }
+  ZS.debug.unshift(["perfOverlay", "Performance overlay", "toggle", { desc: "Frame time, game code, render and simulation time, draw calls, triangles, particles and memory, with a graph of the last 120 frames." }]);
+  const on = () => !!ue.get("debug").perfOverlay;
+
+  // ------------------------------------------------------------ recent errors (for the debug report)
+  const errors = [];
+  const fmt = (x) => { try { return x instanceof Error ? (x.stack || x.message) : typeof x === "object" ? JSON.stringify(x) : String(x); } catch { return String(x); } };
+  const pushErr = (msg) => { errors.push(`${new Date().toISOString().slice(11, 19)} ${String(msg).slice(0, 400)}`); if (errors.length > 30) errors.shift(); };
+  const ce = console.error.bind(console);
+  console.error = (...a) => { try { pushErr(a.map(fmt).join(" ")); } catch {} ce(...a); };
+  window.addEventListener("error", (e) => pushErr("error: " + (e.message || fmt(e.error)) + (e.filename ? ` @ ${e.filename.split("/").pop()}:${e.lineno}` : "")));
+  window.addEventListener("unhandledrejection", (e) => pushErr("unhandled promise: " + fmt(e.reason)));
+  if (window.__defuseError) pushErr("add-on start: " + window.__defuseError);
+
+  // ------------------------------------------------------------ timing hooks
+  let simAcc = 0, renderAcc = 0, lastStart = 0, game = null;
+  const roomStep = PI.prototype.step;                 // host simulation tick (bots, physics, rules)
+  PI.prototype.step = function (...a) {
+    const t0 = performance.now();
+    try { return roomStep.apply(this, a); } finally { simAcc += performance.now() - t0; }
+  };
+  const renderWorld = EI.prototype.renderWorld;
+  EI.prototype.renderWorld = function (e) {
+    const t0 = performance.now();
+    try { return renderWorld.call(this, e); } finally { renderAcc += performance.now() - t0; }
+  };
+  const ring = [], listeners = new Set();
+  const frame = EI.prototype.frame;
+  EI.prototype.frame = function (e) {
+    game = this;
+    const t0 = performance.now();
+    const frameMs = lastStart ? t0 - lastStart : 0;
+    lastStart = t0;
+    const r = this.renderer, info = r && r.info;
+    if (info) { info.autoReset = false; info.reset(); }          // count every render pass of the frame
+    renderAcc = 0;
+    try { return frame.call(this, e); } finally {
+      const t1 = performance.now();
+      const row = {
+        t: t1 / 1000, frame: frameMs, cpu: t1 - t0, render: renderAcc, sim: simAcc,
+        calls: info ? info.render.calls : 0, tris: info ? info.render.triangles : 0,
+        particles: window.VXP && VXP.counts ? VXP.counts.particles : 0,
+        heap: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0,
+      };
+      simAcc = 0;
+      ring.push(row); if (ring.length > 120) ring.shift();
+      for (const fn of listeners) { try { fn(row, this); } catch (err) { console.error("[perf] listener", err); listeners.delete(fn); } }
+      if (on()) draw(this); else if (box) box.style.display = "none";
+    }
+  };
+
+  // ------------------------------------------------------------ overlay
+  let box = null, txt = null, cv = null, lastText = 0;
+  function ensure() {
+    if (box) return;
+    box = document.createElement("div");
+    box.id = "vx-perf";
+    box.style.cssText = "position:fixed;top:56px;right:10px;z-index:60;pointer-events:none;background:#0b0f14d0;color:#d8e0e8;font:11px/1.35 ui-monospace,Menlo,Consolas,monospace;padding:6px 8px;border-radius:4px;border:1px solid #ffffff1f;white-space:pre;min-width:232px";
+    txt = document.createElement("div");
+    cv = document.createElement("canvas");
+    cv.width = 240; cv.height = 60;
+    cv.style.cssText = "display:block;margin-top:4px;width:240px;height:60px";
+    box.append(txt, cv);
+    document.body.appendChild(box);
+  }
+  const avg = (k, n = 30) => { const a = ring.slice(-n); return a.length ? a.reduce((s, r) => s + r[k], 0) / a.length : 0; };
+  const mx = (k, n = 30) => ring.slice(-n).reduce((m, r) => Math.max(m, r[k]), 0);
+  function draw(g) {
+    ensure();
+    box.style.display = "";
+    const now = performance.now();
+    if (now - lastText > 250) {
+      lastText = now;
+      const f = avg("frame"), size = new Sb.Vector2();
+      try { g.renderer.getDrawingBufferSize(size); } catch {}
+      const last = ring[ring.length - 1] || {};
+      txt.textContent =
+        `${f ? (1000 / f).toFixed(0) : "-"} fps   frame ${f.toFixed(1)} ms (worst ${mx("frame").toFixed(1)})\n` +
+        `game code ${avg("cpu").toFixed(1)} ms   render ${avg("render").toFixed(1)} ms\n` +
+        `simulation ${avg("sim").toFixed(1)} ms per frame\n` +
+        `draw calls ${last.calls ?? 0}   triangles ${((last.tris ?? 0) / 1000).toFixed(0)}k\n` +
+        `particles ${last.particles ?? 0}   memory ${last.heap ? last.heap.toFixed(0) + " MB" : "n/a"}\n` +
+        `render size ${size.x}x${size.y} (scale ${Number(ue.get("video").resolutionScale || 1).toFixed(2)})`;
+    }
+    const c = cv.getContext("2d"), W = cv.width, H = cv.height, top = 50;      // graph: 0..50 ms
+    c.clearRect(0, 0, W, H);
+    const y = (ms) => H - Math.min(ms, top) / top * H;
+    c.strokeStyle = "#ffffff30"; c.beginPath();
+    for (const ms of [16.7, 33.3]) { c.moveTo(0, y(ms)); c.lineTo(W, y(ms)); }
+    c.stroke();
+    const bw = W / 120;
+    ring.forEach((r, i) => {
+      c.fillStyle = r.frame > 22 ? (r.frame > 40 ? "#ff5a4d" : "#ffb24d") : "#7be08a";
+      const h = H - y(r.frame);
+      c.fillRect(i * bw, H - h, Math.max(1, bw - 0.5), h);
+    });
+  }
+
+  // ------------------------------------------------------------ debug report
+  function gpu(r) {
+    try {
+      const gl = r.getContext(), ext = gl.getExtension("WEBGL_debug_renderer_info");
+      return {
+        renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+        webgl2: !!(r.capabilities && r.capabilities.isWebGL2), maxTexture: r.capabilities && r.capabilities.maxTextureSize,
+      };
+    } catch (e) { return { renderer: "unknown (" + e.message + ")" }; }
+  }
+  function lastTimedemo() { try { return JSON.parse(localStorage.getItem(LAST_KEY) || "null"); } catch { return null; } }
+  function report() {
+    const g = window.__voxstrike, r = g && g.renderer, gi = r ? gpu(r) : {};
+    const size = new Sb.Vector2();
+    try { r && r.getDrawingBufferSize(size); } catch {}
+    const room = g && g.session && g.session.lan && g.session.lan.host && g.session.lan.host.core && g.session.lan.host.core.match;
+    const td = lastTimedemo(), nav = window.__vxNavReport;
+    const L = [
+      "VoxStrike debug report",
+      `Build: ${BUILD.commit}${BUILD.built ? " (" + BUILD.built + ")" : ""}`,
+      `Time: ${new Date().toISOString()}`,
+      `Browser: ${navigator.userAgent}`,
+      `Screen: ${screen.width}x${screen.height} at ${window.devicePixelRatio}x · window ${window.innerWidth}x${window.innerHeight} · render ${size.x}x${size.y}`,
+      `CPU threads: ${navigator.hardwareConcurrency || "?"} · device memory: ${navigator.deviceMemory ? navigator.deviceMemory + " GB" : "?"}`,
+      `GPU: ${gi.renderer || "?"} · ${gi.vendor || "?"} · WebGL2 ${gi.webgl2 ? "yes" : "no"} · max texture ${gi.maxTexture || "?"}`,
+      `Game: ${g ? g.state : "not started"}${room ? ` · ${room.rules && room.rules.mode} · ${room.bots.length} bots · round ${room.dm ? room.dm.round + 1 : "-"}` : ""}`,
+      `Recent frames: ${ring.length ? `${(1000 / avg("frame", 120)).toFixed(0)} fps avg, worst ${mx("frame", 120).toFixed(1)} ms` : "none"}`,
+      `Video settings: ${JSON.stringify(ue.get("video"))}`,
+      `Debug settings: ${JSON.stringify(ue.get("debug"))}`,
+      "",
+      td ? "Last timedemo (" + (td.when || "").slice(0, 16).replace("T", " ") + "):\n" + td.text : "Last timedemo: never run on this computer",
+      "",
+      nav ? `Nav check: ${nav.passed}/${nav.edges} edges OK, ${nav.failed} failed ${JSON.stringify(nav.byWhy)}` : "",
+      `Recent errors (${errors.length}):`,
+      ...(errors.length ? errors : ["none"]),
+    ];
+    return L.filter((x, i) => x !== "" || L[i - 1] !== "").join("\n");
+  }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+  function download(name, text, type = "text/csv") {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  // ------------------------------------------------------------ Settings > DEBUG buttons
+  const renderSchema = eI.prototype.renderSchema;
+  eI.prototype.renderSchema = function (sec, el) {
+    const out = renderSchema.call(this, sec, el);
+    if (sec !== "debug") return out;
+    const ui = this;
+    const group = document.createElement("div");
+    group.className = "s-group"; group.textContent = "PERFORMANCE AND REPORTS";
+    el.appendChild(group);
+    const row = (label, desc, buttons) => {
+      const o = document.createElement("div"); o.className = "s-row";
+      const l = document.createElement("label"); l.innerHTML = label + (desc ? `<span class="desc">${desc}</span>` : "");
+      const c = document.createElement("div"); c.className = "s-ctrl"; c.style.gap = "6px";
+      for (const [text, fn] of buttons) {
+        const b = document.createElement("button"); b.className = "keybtn"; b.textContent = text;
+        b.onclick = (ev) => { ev.stopPropagation(); try { ye.uiClick(); } catch {} fn(b); };
+        c.appendChild(b);
+      }
+      o.append(l, c); el.appendChild(o);
+    };
+    const td = lastTimedemo();
+    row("Timedemo", "A 5 v 5 bot round on Mirage with a fixed camera path, a smoke, a molotov and a C4 blast, about 1 to 2 minutes. Prints average fps, 1% lows and the worst frame. Start it from the main menu and don't touch the mouse or keyboard while it runs." +
+      (td ? `<br>Last run: ${td.summary.avgFps} fps average, ${td.summary.low1Fps} fps 1% low, worst frame ${td.summary.worstMs} ms` : ""),
+      [["RUN", () => {
+        const g = window.__voxstrike;
+        if (!g || g.state !== "menu") return ui.flash("Leave the match first: the timedemo starts from the main menu.", true);
+        if (!window.VXTD) return ui.flash("The timedemo did not load. Copy the debug report and send it.", true);
+        ui.close(); VXTD.start();
+      }]].concat(td ? [["COPY RESULTS", async () => ui.flash((await copy(td.text)) ? "Timedemo results copied. Paste them into a message." : "Could not copy. Try again.", false)],
+        ["CSV", () => { const csv = (() => { try { return localStorage.getItem(LAST_KEY + ".csv"); } catch { return null; } })(); csv ? download(`voxstrike-timedemo-${(td.when || "").slice(0, 10)}.csv`, csv) : ui.flash("The frame-by-frame file was too big to keep; run the timedemo again to download it.", true); }]] : []));
+    row("Debug report", "Copies version, browser, GPU, settings, the last timedemo and recent errors. Paste it into a message when something goes wrong.",
+      [["COPY", async () => ui.flash((await copy(report())) ? "Debug report copied. Paste it into a message." : "Could not copy. Try again.", false)]]);
+    return out;
+  };
+
+  const api = { ring, listeners, report, copy, download, gpu, errors, lastTimedemo, LAST_KEY, BUILD };
+  window.VXPERF = api;
+  return api;
+})();
+
+/* ---- timedemo.js ---- */
+/* VoxStrike: timedemo benchmark (Phase 0, workstream A).
+ *
+ * Settings > DEBUG > Timedemo > RUN (from the main menu).  Plays one fixed-seed 5 v 5 Defuse round on
+ * Mirage with a scripted camera: T spawn -> mid -> A site, then a smoke, a molotov and a C4 blast on A.
+ * Records every frame (perf.js hooks) and shows average fps, 1 % lows and the worst frame, with
+ * COPY RESULTS and a CSV download.  Results are kept for the debug report.
+ *
+ * To keep runs comparable: Math.random is seeded for the run, nobody can be hurt (bots still fight,
+ * so the shooting, sounds and effects cost the same), and the freeze time is skipped.
+ */
+const VXTD = (() => {
+  const SEED = 20261219, SPEED = 5.5, EYE = 1.7, WARMUP = 1, SITE_TIME = 16;
+  const { MIRAGE_SITES, siteAt } = VXD;
+  let run = null;
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const roomOf = (g) => g.session && g.session.lan && g.session.lan.host && g.session.lan.host.core && g.session.lan.host.core.match;
+  async function until(fn, ms, what) {
+    const t0 = performance.now();
+    while (!fn()) { if (performance.now() - t0 > ms) throw new Error("timed out waiting for " + what); await sleep(100); }
+  }
+
+  // ------------------------------------------------------------ banner and result panel
+  let banner = null;
+  function showBanner(text) {
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.style.cssText = "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:70;pointer-events:none;background:#0b0f14d8;color:#ffd166;font:600 13px/1 system-ui,sans-serif;letter-spacing:.12em;padding:8px 14px;border-radius:4px;border:1px solid #ffd16655";
+      document.body.appendChild(banner);
+    }
+    banner.style.display = text ? "" : "none";
+    banner.textContent = text || "";
+  }
+  function panel(title, body, buttons) {
+    const old = document.getElementById("vx-td-panel"); if (old) old.remove();
+    const p = document.createElement("div");
+    p.id = "vx-td-panel";
+    p.style.cssText = "position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;background:#000a";
+    const box = document.createElement("div");
+    box.style.cssText = "background:#141a22;color:#e6ebf0;border:1px solid #ffffff26;border-radius:6px;padding:20px 22px;max-width:640px;width:calc(100% - 40px);font:13px/1.5 system-ui,sans-serif;box-shadow:0 10px 40px #000a";
+    const h = document.createElement("div"); h.textContent = title; h.style.cssText = "font-weight:700;letter-spacing:.14em;font-size:15px;margin-bottom:10px";
+    const pre = document.createElement("pre"); pre.textContent = body;
+    pre.style.cssText = "white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:#0b0f14;padding:10px;border-radius:4px;max-height:50vh;overflow:auto;margin:0 0 12px";
+    const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
+    const note = document.createElement("span"); note.style.cssText = "color:#9aa3ad;font-size:12px;margin-left:auto";
+    for (const [text, fn] of buttons) {
+      const b = document.createElement("button"); b.textContent = text;
+      b.style.cssText = "background:#2a2f38;color:#e6ebf0;border:1px solid #ffffff2a;border-radius:4px;padding:7px 14px;font:600 12px system-ui,sans-serif;letter-spacing:.1em;cursor:pointer";
+      b.onclick = async () => { const msg = await fn(); note.textContent = msg || ""; if (msg === null) p.remove(); };
+      row.appendChild(b);
+    }
+    row.appendChild(note);
+    box.append(h, pre, row); p.appendChild(box); document.body.appendChild(p);
+  }
+
+  // ------------------------------------------------------------ camera path
+  function buildPath(room) {
+    const nav = room.nav, sp = room.data && room.data.spawns;
+    const tSpawn = (sp && sp.T && sp.T[0] && sp.T[0].pos) || [57.6, 7.3, -25.2];
+    const ctSpawn = (sp && sp.CT && sp.CT[0] && sp.CT[0].pos) || null;
+    const A = room.dm && room.dm.sites && room.dm.sites.A || MIRAGE_SITES.A;
+    const aCentre = [(A.min[0] + A.max[0]) / 2, (A.min[1] + A.max[1]) / 2, (A.min[2] + A.max[2]) / 2];
+    const nT = nav.nearest(tSpawn, false), nA = nav.nearest(aCentre, false);
+    // mid: the nav node nearest the straight midpoint between the spawns (top mid on Mirage; the
+    // shortest T -> CT walk goes through A, so "halfway along that walk" would not be mid)
+    const mid = ctSpawn ? nav.nearest([(tSpawn[0] + ctSpawn[0]) / 2, (tSpawn[1] + ctSpawn[1]) / 2, (tSpawn[2] + ctSpawn[2]) / 2], false) : null;
+    const legs = mid ? [nav.path(nT.i, mid.i), nav.path(mid.i, nA.i)] : [nav.path(nT.i, nA.i)];
+    const raw = [nT.p];
+    for (const l of legs) if (l) raw.push(...l);
+    const pts = [raw[0]];
+    for (const p of raw) if (dist(p, pts[pts.length - 1]) > 2) pts.push(p);
+    if (dist(raw[raw.length - 1], pts[pts.length - 1]) > 0.5) pts.push(raw[raw.length - 1]);
+    const solidEye = (q) => { try { return !!(room.world && room.world.solidPoint && room.world.solidPoint(q[0], q[1] + EYE, q[2])); } catch { return false; } };
+    // Catmull-Rom through the points, resampled every 0.25 m
+    const P = (i) => pts[Math.max(0, Math.min(pts.length - 1, i))];
+    const dense = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+      const n = Math.max(2, Math.ceil(dist(p1, p2) / 0.25));
+      for (let k = 0; k < n; k++) {
+        const t = k / n, t2 = t * t, t3 = t2 * t;
+        const c = [0, 1, 2].map((j) => 0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3));
+        // where the curve cuts a corner through a wall, follow the straight nav edge instead
+        dense.push(solidEye(c) ? [0, 1, 2].map((j) => p1[j] + (p2[j] - p1[j]) * t) : c);
+      }
+    }
+    dense.push(pts[pts.length - 1]);
+    const acc = [0];
+    for (let i = 1; i < dense.length; i++) acc.push(acc[i - 1] + dist(dense[i - 1], dense[i]));
+    const length = acc[acc.length - 1];
+    const at = (s) => {
+      s = Math.max(0, Math.min(length, s));
+      let lo = 0, hi = acc.length - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (acc[m] < s) lo = m; else hi = m; }
+      const f = acc[hi] > acc[lo] ? (s - acc[lo]) / (acc[hi] - acc[lo]) : 0;
+      return [0, 1, 2].map((j) => dense[lo][j] + (dense[hi][j] - dense[lo][j]) * f);
+    };
+    const siteNodes = nav.nodes.filter((n) => siteAt(n.p, room.dm && room.dm.sites || MIRAGE_SITES) === "A");
+    return { at, length, aCentre, siteNodes, end: dense[dense.length - 1] };
+  }
+
+  // ------------------------------------------------------------ host-side events
+  function throwNade(room, type, pos, vel) {
+    const owner = room.bots.find((b) => b.team === "T") || room.entities[0];
+    room.dmNadeSetup();
+    const n = { id: room.nadeId++, type, owner: owner.id, team: "T", pos: [...pos], vel: [...vel], rest: false, age: 0, bounces: 0, landed: false };
+    room.nades.push(n);
+    room.io.broadcast({ t: "nadeNew", id: n.id, type, pos: n.pos, vel: n.vel, by: owner.eid, tick: room.tick });
+  }
+  function forceC4(room, pos, seconds) {
+    const m = room.dm;
+    if (m && (m.phase === "live" || m.phase === "planted")) {
+      const tp = [...m.players.values()].find((p) => p.team === "T");
+      m.plant = null; m.defuse = null;
+      m.bomb = { state: "planted", carrier: null, pos: [...pos], site: "A" };
+      m.phase = "planted"; m.t = seconds;
+      m.emit("bomb_planted", { id: tp && tp.id, site: "A" });
+      return "planted";
+    }
+    // round already over: show the same blast without the rules engine
+    setTimeout(() => { try { room.io.broadcast({ t: "boom", p: [pos[0], pos[1] + 0.2, pos[2]], r: 14, big: 1 }); } catch {} }, seconds * 1000);
+    return "effect only";
+  }
+
+  // ------------------------------------------------------------ the run
+  async function start() {
+    const g = window.__voxstrike;
+    if (run || !g || g.state !== "menu") return;
+    const saved = { mode: localStorage.getItem("voxstrike.mode.v1"), size: localStorage.getItem("voxstrike.teamsize.v1"), tlMode: Tl.mode, tlSize: Tl.teamSize, random: Math.random };
+    const restoreMenu = () => {
+      for (const [k, v] of [["voxstrike.mode.v1", saved.mode], ["voxstrike.teamsize.v1", saved.size]]) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+      Tl.mode = saved.tlMode; Tl.teamSize = saved.tlSize;
+    };
+    run = { rows: [], t0: 0, active: false };
+    const cleanups = [];
+    const finish = (err) => {
+      if (!run) return;
+      const r = run; run = null;
+      for (const c of cleanups.reverse()) { try { c(); } catch {} }
+      Math.random = saved.random;
+      showBanner(null);
+      try { window.__input.locked = false; } catch {}
+      if (g.state === "playing" || g.state === "loading") { try { g.toMenu(); } catch (e) { console.error("[timedemo] toMenu", e); } }
+      if (err) { console.error("[timedemo]", err); panel("TIMEDEMO STOPPED", String(err.message || err) + "\n\nNothing was saved. You can run it again from Settings > DEBUG.", [["CLOSE", () => null]]); return; }
+      results(g, r);
+    };
+    try {
+      showBanner("TIMEDEMO · LOADING");
+      Math.random = mulberry32(SEED);
+      try { localStorage.setItem("voxstrike.mode.v1", "defuse"); localStorage.setItem("voxstrike.teamsize.v1", "5"); } catch {}
+      await VXM.startOffline();
+      restoreMenu();
+      if (g.state !== "playing") throw new Error("The offline match did not start. " + ((document.getElementById("menu-status") || {}).textContent || ""));
+      await until(() => g.state === "playing" && roomOf(g) && roomOf(g).dm && roomOf(g).dm.phase === "freeze", 120000, "the match to start");
+      const room = roomOf(g), m = room.dm;
+      run.room = room;
+      // nobody can be hurt during the run (removed again in cleanup)
+      room.applyDamage = function () {};
+      cleanups.push(() => { delete room.applyDamage; });
+      // the game only runs input / HUD while it believes the pointer is locked (same as the tests)
+      window.__input.locked = true; window.__input.lockTarget = g.canvas;
+      await sleep(1500);                                     // let bots buy
+      if (m.phase === "freeze") m.t = 0.02;
+      const path = buildPath(room);
+      const flight = Math.max(20, Math.min(60, path.length / SPEED));
+      const total = flight + SITE_TIME;
+      const site = path.siteNodes.length ? path.siteNodes : [{ p: path.aCentre }];
+      const smokeAt = site.reduce((b, n) => (dist(n.p, path.aCentre) < dist(b.p, path.aCentre) ? n : b)).p;
+      const fireAt = (site.filter((n) => dist(n.p, smokeAt) > 6 && dist(n.p, smokeAt) < 10)[0] || site[site.length - 1]).p;
+      const c4At = (site.filter((n) => dist(n.p, smokeAt) > 2 && dist(n.p, smokeAt) < 4)[0] || { p: smokeAt }).p;
+      run.info = { path: `${path.length.toFixed(0)} m, ${total.toFixed(0)} s`, bots: room.bots.length, C4: "" };
+      const events = [
+        [flight + 0.5, () => throwNade(room, "smoke", [smokeAt[0], smokeAt[1] + 2, smokeAt[2]], [0, -1, 0])],
+        [flight + 2.5, () => throwNade(room, "molotov", [fireAt[0], fireAt[1] + 1.5, fireAt[2]], [0, -1, 0])],
+        [flight + 5.0, () => { run.info.C4 = forceC4(room, c4At, 5); }],
+      ];
+      // camera: fly the path, then pan across the site
+      const cam = { look: null };
+      const rw = EI.prototype.renderWorld;
+      EI.prototype.renderWorld = function (e) {
+        if (run && run.active && this === g) {
+          const t = (performance.now() - run.t0) / 1000;
+          let pos, target;
+          if (t < flight) {
+            const s = (t / flight) * path.length;
+            const p = path.at(s), q = path.at(s + 6);
+            pos = [p[0], p[1] + EYE, p[2]]; target = [q[0], q[1] + EYE - 0.2, q[2]];
+          } else {
+            const e2 = path.end, k = Math.sin((t - flight) * 0.35) * 0.6;
+            const dx = path.aCentre[0] - e2[0], dz = path.aCentre[2] - e2[2], a = Math.atan2(dz, dx) + k;
+            pos = [e2[0], e2[1] + EYE + 0.3, e2[2]]; target = [e2[0] + Math.cos(a) * 10, smokeAt[1] + 1.2, e2[2] + Math.sin(a) * 10];
+          }
+          cam.look = cam.look ? cam.look.map((v, i) => v + (target[i] - v) * 0.12) : target;
+          this.camera.position.set(pos[0], pos[1], pos[2]);
+          this.camera.lookAt(cam.look[0], cam.look[1], cam.look[2]);
+          this.camera.updateMatrixWorld(true);
+        }
+        return rw.call(this, e);
+      };
+      cleanups.push(() => { EI.prototype.renderWorld = rw; });
+      const rec = (row) => {
+        if (!run || !run.active) return;
+        const t = (performance.now() - run.t0) / 1000;
+        run.rows.push({ ...row, t });
+        while (events.length && t >= events[0][0]) { try { events.shift()[1](); } catch (e) { console.error("[timedemo] event", e); } }
+      };
+      VXPERF.listeners.add(rec);
+      cleanups.push(() => VXPERF.listeners.delete(rec));
+      run.t0 = performance.now(); run.active = true;
+      while ((performance.now() - run.t0) / 1000 < total) {
+        if (g.state !== "playing") throw new Error("The match ended before the timedemo finished (left to the menu?).");
+        const left = Math.ceil(total - (performance.now() - run.t0) / 1000);
+        showBanner(`TIMEDEMO · DON'T TOUCH ANYTHING · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`);
+        await sleep(250);
+      }
+      run.active = false;
+      finish(null);
+    } catch (e) {
+      restoreMenu();
+      finish(e);
+    }
+  }
+
+  function results(g, r) {
+    const s = VXSTATS.summarize(r.rows, { warmup: WARMUP });
+    const v = ue.get("video"), gi = g.renderer ? VXPERF.gpu(g.renderer) : {};
+    const size = new Sb.Vector2();
+    try { g.renderer.getDrawingBufferSize(size); } catch {}
+    const info = {
+      build: VXPERF.BUILD.commit,
+      GPU: gi.renderer,
+      Screen: `${screen.width}x${screen.height} at ${devicePixelRatio}x, render ${size.x}x${size.y}`,
+      Settings: `scale ${v.resolutionScale}, shadows ${v.shadows}, AA ${v.aa}, aniso ${v.aniso}, effects ${v.fxq}, bloom ${v.bloom ? "on" : "off"}, FPS cap ${v.fpsCap || "none"}, vsync ${v.vsync ? "on" : "off"}`,
+      Run: `${r.info ? r.info.path : "?"}, ${r.info ? r.info.bots : "?"} bots, C4 ${r.info && r.info.C4 || "not reached"}, seed ${SEED}`,
+      Browser: navigator.userAgent.replace(/^Mozilla\/5\.0 /, ""),
+    };
+    const text = VXSTATS.text(s, info);
+    const csv = VXSTATS.toCSV(r.rows);
+    const when = new Date().toISOString();
+    try { localStorage.setItem(VXPERF.LAST_KEY, JSON.stringify({ when, summary: s, text, info })); } catch {}
+    try { localStorage.setItem(VXPERF.LAST_KEY + ".csv", csv); } catch { try { localStorage.removeItem(VXPERF.LAST_KEY + ".csv"); } catch {} }
+    window.__vxTimedemo = { summary: s, text, csv, rows: r.rows };
+    panel("TIMEDEMO RESULTS", text + "\n\nPress COPY RESULTS, then paste them into a message.", [
+      ["COPY RESULTS", async () => ((await VXPERF.copy(text)) ? "Copied." : "Could not copy.")],
+      ["DOWNLOAD CSV", () => { VXPERF.download(`voxstrike-timedemo-${when.slice(0, 10)}.csv`, csv); return "Saved to Downloads."; }],
+      ["CLOSE", () => null],
+    ]);
+  }
+
+  const api = { start, get running() { return !!run; }, mulberry32, buildPath };
+  window.VXTD = api;
+  return api;
+})();
+
+/* ---- nav-check.js ---- */
+/* VoxStrike: nav validator (Phase 0, workstream C).
+ *
+ * Walks a test bot along every edge of the nav graph with the game's own movement code and the
+ * same steering the bot brain uses (turn toward the next node, accelerate, jump when stuck), and
+ * reports the edges it cannot cross: ledges, boards, missing jumps, drops off the map.  The list
+ * is the Phase 3 fix list for navigation, instead of guessing from bots that look stuck.
+ *
+ * The same code runs in two places:
+ *   - in the game:  VXNAV.run()            (uses the live room's map; results in the console)
+ *   - in Node:      node tools/navcheck/run.mjs   (same physics, extracted from the base game)
+ * It only needs the collision world, the nav graph and the movement step (e0) + constants (yt).
+ */
+const VXNAV = (() => {
+  const DT = 1 / 60;
+  const DEF = {
+    speed: 5.461,        // m/s: AK-47 / XM1014 class, the slowest weapon bots usually carry (AWP 3.81 aside)
+    limit: 3,            // seconds an edge may take (plan: "cannot cross in 3 s")
+    reach: 0.8,          // metres: the bot brain counts a node as reached at 0.8 m (x/z)
+    levelTol: 1.2,       // metres: reached x/z but this far above/below the node = wrong level
+  };
+
+  // One frame of bot locomotion, copied from the bot brain's update() (no target, no crowding).
+  function stepBot(world, ms, wish, speed, st, dt, P) {
+    const ux = wish ? wish[0] * speed : 0, uz = wish ? wish[2] * speed : 0;
+    const f = Math.min(1, dt * (ms.onGround ? 6 : 1.5));
+    ms.vel[0] += (ux - ms.vel[0]) * f;
+    ms.vel[2] += (uz - ms.vel[2]) * f;
+    ms.vel[1] -= P.yt.gravity * dt;
+    const x0 = ms.pos[0], z0 = ms.pos[2];
+    const g = P.e0(world, ms.pos, ms.vel, dt, P.yt.halfWidth, P.yt.standHeight, ms);
+    ms.onGround = g.onGround;
+    const moved = Math.hypot(ms.pos[0] - x0, ms.pos[2] - z0);
+    if (wish && moved < speed * dt * 0.2) st.stuck += dt; else st.stuck = 0;
+    if (st.stuck > 0.35 && ms.onGround) { ms.vel[1] = P.yt.jumpSpeed; st.jumps++; st.stuck = 0; }
+  }
+
+  function settle(world, p, P) {
+    const ms = { pos: [p[0], p[1] + 0.05, p[2]], vel: [0, 0, 0], onGround: false, ducked: false };
+    const st = { stuck: 0, jumps: 0 };
+    for (let i = 0; i < 90 && !ms.onGround; i++) stepBot(world, ms, null, 0, st, DT, P);
+    for (let i = 0; i < 6; i++) stepBot(world, ms, null, 0, st, DT, P);
+    return ms;
+  }
+
+  // Try to walk from node a to node b. Returns { ok, why, t, jumps, end }.
+  function walkEdge(world, a, b, P, o) {
+    const ms = settle(world, a.p, P);
+    const start = [...ms.pos];
+    const dist = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]);
+    const limit = Math.max(o.limit, (dist / o.speed) * 1.5 + 0.5);
+    const st = { stuck: 0, jumps: 0 };
+    let t = 0, low = ms.pos[1], best = Infinity, bestT = 0;
+    while (t < limit) {
+      const dx = b.p[0] - ms.pos[0], dz = b.p[2] - ms.pos[2], d = Math.hypot(dx, dz);
+      if (d < o.reach && ms.onGround) {      // still falling off a ledge: judge where it lands
+        if (Math.abs(ms.pos[1] - b.p[1]) <= o.levelTol) return { ok: true, t, jumps: st.jumps, start, end: [...ms.pos] };
+        return { ok: false, why: ms.pos[1] < b.p[1] ? "below" : "above", t, jumps: st.jumps, start, end: [...ms.pos] };
+      }
+      if (d < best - 0.05) { best = d; bestT = t; }
+      stepBot(world, ms, d > 0.05 ? [dx / d, 0, dz / d] : null, o.speed, st, DT, P);
+      low = Math.min(low, ms.pos[1]);
+      t += DT;
+      if (ms.pos[1] < Math.min(a.p[1], b.p[1]) - 4) return { ok: false, why: "fell", t, jumps: st.jumps, start, end: [...ms.pos] };
+    }
+    const why = t - bestT > 1 ? "blocked" : "slow";
+    return { ok: false, why, t, jumps: st.jumps, start, end: [...ms.pos], closest: +best.toFixed(2) };
+  }
+
+  // Breadth-first reachability over the edges that passed.
+  function reach(nodes, okEdge, from) {
+    const seen = new Uint8Array(nodes.length), q = [from];
+    seen[from] = 1;
+    while (q.length) {
+      const i = q.shift();
+      for (const e of nodes[i].edges) if (!seen[e.to] && okEdge(i, e.to)) { seen[e.to] = 1; q.push(e.to); }
+    }
+    return seen;
+  }
+
+  /* Check every directed edge.  world: collision world, nav: nav graph, P: { e0, yt }.
+   * opts.onProgress(done, total) is called every 200 edges. */
+  function validate(world, nav, P, opts = {}) {
+    const o = { ...DEF, ...opts };
+    const nodes = nav.nodes, r3 = (v) => v.map((x) => +x.toFixed(2));
+    const t0 = Date.now();
+    const total = nodes.reduce((s, n) => s + n.edges.length, 0);
+    const fails = [], jumpOnly = [], badNodes = [];
+    const pass = new Set();
+    let done = 0;
+    for (const n of nodes) {
+      const s = settle(world, n.p, P);
+      if (Math.abs(s.pos[1] - n.p[1]) > 1) badNodes.push({ node: n.i, p: r3(n.p), settled: r3(s.pos) });
+    }
+    for (const a of nodes) {
+      for (const e of a.edges) {
+        const b = nodes[e.to];
+        const r = walkEdge(world, a, b, P, o);
+        if (r.ok) {
+          pass.add(a.i + ">" + b.i);
+          if (r.jumps) jumpOnly.push({ from: a.i, to: b.i, a: r3(a.p), b: r3(b.p), jumps: r.jumps, t: +r.t.toFixed(2) });
+        } else {
+          fails.push({ from: a.i, to: b.i, a: r3(a.p), b: r3(b.p), why: r.why, t: +r.t.toFixed(2), end: r3(r.end), closest: r.closest,
+            rise: +(b.p[1] - a.p[1]).toFixed(2), len: +Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]).toFixed(2) });
+        }
+        if (++done % 200 === 0 && o.onProgress) o.onProgress(done, total);
+      }
+    }
+    // Edges that fail in both directions are the ones worth fixing first (no route at all).
+    const failSet = new Set(fails.map((f) => f.from + ">" + f.to));
+    for (const f of fails) f.bothWays = failSet.has(f.to + ">" + f.from);
+    const byWhy = {};
+    for (const f of fails) byWhy[f.why] = (byWhy[f.why] || 0) + 1;
+
+    // Reachability with only the edges that work, from the node nearest each spawn / site.
+    const spots = {};
+    for (const [k, p] of Object.entries(o.spots || {})) {
+      let best = 0, bd = Infinity;
+      for (const n of nodes) { const d = (n.p[0] - p[0]) ** 2 + ((n.p[1] - p[1]) * 3) ** 2 + (n.p[2] - p[2]) ** 2; if (d < bd) { bd = d; best = n.i; } }
+      spots[k] = best;
+    }
+    const okEdge = (i, j) => pass.has(i + ">" + j);
+    const reachable = {};
+    for (const [k, i] of Object.entries(spots)) {
+      const seen = reach(nodes, okEdge, i);
+      reachable[k] = Object.fromEntries(Object.entries(spots).map(([k2, j]) => [k2, !!seen[j]]));
+      reachable[k]._nodes = seen.reduce((s, x) => s + x, 0);
+    }
+    return {
+      when: new Date().toISOString(), seconds: +((Date.now() - t0) / 1000).toFixed(1), options: { speed: o.speed, limit: o.limit, reach: o.reach, levelTol: o.levelTol },
+      nodes: nodes.length, edges: total, passed: total - fails.length, failed: fails.length, byWhy,
+      bothWays: fails.filter((f) => f.bothWays).length / 2,
+      badNodes, isolated: (nav.isolated || []).length, spots, reachable,
+      fails: fails.sort((x, y) => (y.bothWays - x.bothWays) || x.from - y.from || x.to - y.to),
+      jumpOnly,
+    };
+  }
+
+  // In the game: check the live room's map.  Results are logged and kept on window.__vxNavReport.
+  function run(opts = {}) {
+    const g = typeof window !== "undefined" && window.__voxstrike;
+    const room = g && g.session && g.session.lan && g.session.lan.host && g.session.lan.host.core && g.session.lan.host.core.match;
+    const world = room ? room.world : g && g.map && g.map.world, nav = room ? room.nav : g && g.map && g.map.nav;
+    if (!world || !nav) throw new Error("start a match first (the nav graph loads with the map)");
+    const rep = validate(world, nav, { e0, yt }, opts);
+    window.__vxNavReport = rep;
+    console.log(`[nav] ${rep.passed}/${rep.edges} edges OK, ${rep.failed} failed`, rep.byWhy, rep);
+    return rep;
+  }
+
+  const api = { validate, walkEdge, run, DEF };
+  if (typeof window !== "undefined") window.VXNAV = api;
+  return api;
+})();
 
 /*VXDEFUSE-END*/
 }catch(e){console.error('[defuse] failed to start:',e);window.__defuseError=String(e&&e.stack||e)}
