@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / "base" / "voxstrike-lan.html"
 OUT = ROOT / "voxstrike-lan" / "voxstrike-lan.html"
 RULES = ROOT / "src" / "rules" / "defuse-rules.mjs"
-MODULES = ["gfx.js", "host.js", "bots.js", "bot-tactics.js", "client-fx.js", "grenades-host.js", "fx-particles.js", "grenades-client.js", "client.js", "menu.js"]
+MODULES = ["physics-fix.js", "gfx.js", "host.js", "bots.js", "bot-tactics.js", "client-fx.js", "grenades-host.js", "fx-particles.js", "grenades-client.js", "client.js", "menu.js"]
 MARK = "/*VXDEFUSE-BEGIN*/"
 END = "/*VXDEFUSE-END*/"
 
