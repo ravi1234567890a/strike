@@ -24,6 +24,8 @@ const VXH = (() => {
     if (!cfg) return "rifle";
     if (cfg.category === "melee") return "knife";
     if (cfg.id === "awm") return "awp";
+    if (cfg.id === "kriss-vector") return "p90";      // the P90 pays $300 in CS2, not the SMG $600
+    if (cfg.id === "zeus") return "zeus";
     if (cfg.category === "shotgun") return cfg.id === "aa-12" ? "xm1014" : "shotgun";
     if (cfg.category === "smg") return "smg";
     return cfg.category || "rifle";
@@ -162,7 +164,7 @@ const VXH = (() => {
   P.dmRoundStart = function () {
     const m = this.dm;
     try { VXT.roundStart(this); } catch (e) { console.error("[bots] round plan", e); }
-    const fresh = m.round === 1 || m.round === m.cfg.halfRounds + 1;
+    const fresh = m.freshRound;   // first round of a half (or of an overtime half)
     this.drops.clear();
     this.world.resetBreakables();
     this.dmStopNades?.();
@@ -197,7 +199,7 @@ const VXH = (() => {
     const pistol = this.cfgOf(t.pistol);
     let cfg = pistol;
     const m = this.dm;
-    const pistolRound = m.round === 1 || m.round === m.cfg.halfRounds + 1;
+    const pistolRound = m.freshRound && !m.ot;
     if (!pistolRound) {
       const opts = t.botWeapons.map((id) => this.cfgOf(id)).filter((c) => c && c.enabled !== false && c.price <= p.money - 650)
         .sort((x, y) => y.price - x.price);

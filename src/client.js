@@ -208,7 +208,10 @@ const VXC = (() => {
         break;
       }
       case "halftime":
-        banner("SIDES SWITCHED", "HALFTIME", "");
+        banner("SIDES SWITCHED", ev.ot ? "OVERTIME HALFTIME \u00b7 $10,000" : "HALFTIME", "");
+        break;
+      case "overtime":
+        banner("OVERTIME", `First to ${13 + 3 * (ev.ot || 1)} \u00b7 everyone starts with $10,000`, "");
         break;
       case "match_over": {
         const s = ev.score;

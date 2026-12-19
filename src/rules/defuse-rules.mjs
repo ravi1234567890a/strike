@@ -1,10 +1,11 @@
 // VoxStrike Defuse mode: rules engine (step 1).
 // Pure logic, no rendering/networking. The host room core drives it each tick.
-// Values follow CS2 Competitive. Distances are metres (the map's world units).
+// Values follow CS2 Premier/Competitive (gamemode_competitive.cfg, weapons.vdata and Valve
+// release notes up to the July 2025 update). Distances are metres (the map's world units).
 
 export const CS = Object.freeze({
   // Timers (seconds)
-  freezeTime: 20,
+  freezeTime: 15,         // mp_freezetime 15 (Valve matchmaking; tournaments use 20)
   buyTime: 20,            // buy window length after freeze ends
   roundTime: 115,         // 1:55
   bombTimer: 40,
@@ -27,11 +28,17 @@ export const CS = Object.freeze({
   lossBase: 1400,
   lossStep: 500,
   lossMax: 3400,
+  lossStart: 1,           // mp_starting_losses 1: a lost pistol round pays $1,900
   plantLossBonus: 600,    // each T, bomb planted but round lost
   planterBonus: 300,
   defuserBonus: 300,
   teamKillPenalty: -300,
+  ctKillAward: 50,        // every CT gets $50 for each T eliminated (July 2025 update)
   kitPrice: 400,
+  // Overtime: MR3 (best of 6) with $10,000, sides switch after 3; repeats on 15-15, 18-18, ...
+  overtime: true,
+  otHalfRounds: 3,
+  otStartMoney: 10000,
   // Utility
   smokeDuration: 18,
   molotovDuration: 7,
@@ -44,7 +51,7 @@ export const CS = Object.freeze({
 export const KILL_REWARD = Object.freeze({
   knife: 1500, smg: 600, p90: 300, shotgun: 900, xm1014: 600,
   rifle: 300, pistol: 300, sniper: 300, awp: 100, mg: 300,
-  grenade: 300, zeus: 0,
+  grenade: 300, zeus: 100,
 });
 
 export const GRENADES = Object.freeze({
@@ -84,7 +91,10 @@ export class DefuseMatch {
     this.players = new Map();
     this.round = 0;                // rounds completed
     this.score = { T: 0, CT: 0 };
-    this.lossIdx = { T: 0, CT: 0 };
+    this.lossIdx = { T: this.cfg.lossStart, CT: this.cfg.lossStart };
+    this.ot = 0;                   // overtime period (0 = regulation)
+    this.freshRound = false;       // first round of a half: everyone starts from the pistol
+    this._switched = false;
     this.phase = 'idle';           // idle|freeze|live|planted|ended|matchover
     this.t = 0;                    // phase clock
     this.liveElapsed = 0;
@@ -136,6 +146,8 @@ export class DefuseMatch {
 
   startRound() {
     this.round++;
+    this.freshRound = this.round === 1 || this._switched;
+    this._switched = false;
     this.phase = 'freeze';
     this.t = this.cfg.freezeTime;
     this.liveElapsed = 0;
@@ -198,6 +210,9 @@ export class DefuseMatch {
     if (this.bomb.state === 'carried' && this.bomb.carrier === victimId) {
       this.bomb = { state: 'dropped', carrier: null, pos: victimPos, site: null };
       this.emit('bomb_dropped', { id: victimId });
+    }
+    if (v.team === 'T' && this.cfg.ctKillAward) {
+      for (const c of this.list('CT')) this.addMoney(c, this.cfg.ctKillAward);
     }
     const k = killerId && this.players.get(killerId);
     if (k && k.id !== v.id) {
@@ -338,30 +353,49 @@ export class DefuseMatch {
     this.emit('round_end', { winner, reason, score: { ...this.score } });
   }
 
+  // Rounds needed to win: 13 in regulation, then 16, 19, ... in each overtime.
+  winTarget() { return this.cfg.winRounds + this.cfg.otHalfRounds * this.ot; }
+
   afterRound() {
-    if (this.score.T >= this.cfg.winRounds || this.score.CT >= this.cfg.winRounds) {
+    const c = this.cfg, need = this.winTarget(), reg = 2 * c.halfRounds;
+    if (this.score.T >= need || this.score.CT >= need) {
       this.phase = 'matchover'; this.emit('match_over', { score: { ...this.score } }); return;
     }
-    if (this.round === this.cfg.halfRounds) this.halftime();
+    if (this.round === c.halfRounds) this.halftime(false);
+    else if (this.round >= reg) {
+      if (!c.overtime) { this.phase = 'matchover'; this.emit('match_over', { score: { ...this.score }, draw: true }); return; }
+      const k = this.round - reg, per = 2 * c.otHalfRounds;
+      if (k % per === 0) this.overtime(k / per + 1);
+      else if (k % per === c.otHalfRounds) this.halftime(true);
+    }
     this.startRound();
   }
 
-  halftime() {
+  // Start of an overtime period: same sides, everyone gets the overtime money.
+  overtime(n) {
+    this.ot = n;
+    for (const p of this.players.values()) p.money = this.cfg.otStartMoney;
+    this.lossIdx = { T: this.cfg.lossStart, CT: this.cfg.lossStart };
+    this.emit('overtime', { ot: n, score: { ...this.score } });
+  }
+
+  halftime(ot = false) {
     for (const p of this.players.values()) {
       p.team = other(p.team);
-      p.money = this.cfg.startMoney;
+      p.money = ot ? this.cfg.otStartMoney : this.cfg.startMoney;
       p.hasKit = false;
       for (const k of Object.keys(p.grenades)) p.grenades[k] = 0;
     }
     this.score = { T: this.score.CT, CT: this.score.T };
-    this.lossIdx = { T: 0, CT: 0 };
-    this.emit('halftime', { score: { ...this.score } });
+    this.lossIdx = { T: this.cfg.lossStart, CT: this.cfg.lossStart };
+    this._switched = true;
+    this.emit('halftime', { score: { ...this.score }, ot });
   }
 
   // Compact, serialisable state for network snapshots / HUD.
   snapshot() {
     return {
-      phase: this.phase, round: this.round,
+      phase: this.phase, round: this.round, ot: this.ot, need: this.winTarget(),
       t: this.t, roundClock: this.roundClock(), score: { ...this.score },
       bomb: { state: this.bomb.state, pos: this.bomb.pos, site: this.bomb.site, carrier: this.bomb.carrier },
       plant: this.plant && { ...this.plant, need: this.cfg.plantTime },

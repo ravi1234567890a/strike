@@ -176,15 +176,16 @@ const VXT = (() => {
   function teamBuyType(room, team) {
     const dm = room.dm, ps = [...dm.players.values()].filter((p) => p.team === team);
     const r = dm.round, half = dm.cfg.halfRounds;
-    if (r === 1 || r === half + 1) return "pistol";
+    if (dm.freshRound && !dm.ot) return "pistol";
     const avg = ps.reduce((a, p) => a + p.money, 0) / Math.max(1, ps.length);
     const need = team === "T" ? 3900 : 4600;
     const lossNext = dm.lossPayout ? dm.lossPayout(team) : 1900;
-    const lastRound = dm.score.T === half || dm.score.CT === half || r === 2 * half;
+    const need13 = dm.winTarget ? dm.winTarget() - 1 : half;
+    const lastRound = dm.score.T === need13 || dm.score.CT === need13 || r === 2 * half;
     if (avg >= need) return "full";
     if (lastRound && avg >= 1800) return "force";
     // anti-eco / bonus round after winning the pistol round: force with SMGs
-    if ((r === 2 || r === half + 2) && avg >= 2200) return "force";
+    if (!dm.ot && (r === 2 || r === half + 2) && avg >= 2200) return "force";
     if (avg + lossNext >= need + 600 || avg < 2000) return "eco";
     return Math.random() < 0.45 ? "force" : "eco";
   }

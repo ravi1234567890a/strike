@@ -3,8 +3,9 @@
 
 The game is one Vite-minified module script.  Defuse is added by appending the
 modules in src/ just before the end of that script; they patch the game's
-classes by prototype, so the minified code itself is not edited.  Always builds
-from the pristine base, so running it twice gives the same file.
+classes by prototype.  The minified code itself is edited only where SUBST says
+(a stub binding that must become replaceable).  Always builds from the pristine
+base, so running it twice gives the same file.
 
     python3 -I tools/build_defuse.py
 """
@@ -16,7 +17,13 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / "base" / "voxstrike-lan.html"
 OUT = ROOT / "voxstrike-lan" / "voxstrike-lan.html"
 RULES = ROOT / "src" / "rules" / "defuse-rules.mjs"
-MODULES = ["physics-fix.js", "gfx.js", "host.js", "bots.js", "bot-tactics.js", "client-fx.js", "grenades-host.js", "fx-particles.js", "grenades-client.js", "client.js", "menu.js", "lobby.js"]
+MODULES = ["physics-fix.js", "cs-data.js", "gfx.js", "host.js", "bots.js", "bot-tactics.js", "client-fx.js", "grenades-host.js", "fx-particles.js",
+           "grenades-client.js", "client.js", "menu.js", "lobby.js", "skins-data.js", "skins.js"]
+# The LAN build stubbed the equipped-skin lookups as consts; make them assignable so
+# src/skins.js can restore them (each pattern must occur exactly once).
+SUBST = [
+    ("const cs=r=>0,pu=()=>({});", "let cs=r=>0,pu=()=>({});"),
+]
 MARK = "/*VXDEFUSE-BEGIN*/"
 END = "/*VXDEFUSE-END*/"
 
@@ -35,6 +42,10 @@ def main() -> None:
     html = BASE.read_text()
     if MARK in html:
         sys.exit("base already contains Defuse; it must be the pristine LAN build")
+    for old, new in SUBST:
+        if html.count(old) != 1:
+            sys.exit(f"SUBST pattern not found exactly once: {old}")
+        html = html.replace(old, new)
     # Anchor: the module ends with the FI namespace object followed by </script>.
     tail = re.search(r"const FI=Object\.freeze\([^\n]*?\);\s*</script>", html)
     if not tail:
